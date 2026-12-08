@@ -600,6 +600,11 @@ export type DeviceActivityRow = z.infer<typeof DeviceActivityRow>;
 export const RootStateResponse = z.object({
   kind: z.literal("ROOT_STATE"),
   accountState: z.enum(["ACTIVE", "DELETING_SCHEDULED", "DELETING", "ORPHANED"]),
+  /**
+   * §35.12: when a DELETING_SCHEDULED account's grace ends (Unix ms); null otherwise. Unsigned and
+   * informative: the Worker decides again under its locks. An older server's answer without it reads as null.
+   */
+  deleteAt: Uint.nullable().default(null),
   maxBlobBytes: Uint,
   /** §40.1: the plan quota prepareUpload compares the account's usage with (QUOTA_EXCEEDED). */
   quotaBytes: Uint,
@@ -617,7 +622,10 @@ export const RootStateResponse = z.object({
   profile: HexBytes.nullable(),
   configBlob: HexBytes.nullable(),
   configVersion: Uint.nullable(),
-  vaults: z.array(z.object({ vaultId: Uuid, state: z.enum(["ACTIVE", "DELETING_SCHEDULED"]), currentWriteEpochId: Uuid.nullable() })),
+  /** `deleteAt` (§35.11): when a DELETING_SCHEDULED vault's grace ends (Unix ms); null otherwise. */
+  vaults: z.array(
+    z.object({ vaultId: Uuid, state: z.enum(["ACTIVE", "DELETING_SCHEDULED"]), currentWriteEpochId: Uuid.nullable(), deleteAt: Uint.nullable().default(null) }),
+  ),
   /**
    * §3.6: the Escrow Key in force (RSA-OAEP-3072 SPKI DER) with its `key_id`, over TLS and never pinned.
    * A Managed client wraps its escrow slots to it (§35.2, §35.7, §35.14).
@@ -731,3 +739,84 @@ export const SecurityEventsResponse = z.object({ kind: z.literal("SECURITY_EVENT
 export type SecurityEventsResponse = z.infer<typeof SecurityEventsResponse>;
 
 export const AcknowledgeResponse = z.object({ ok: z.literal(true) });
+
+// ---------------------------------------------------------------------------
+// ADR-017 / §22 `BillingBackend`: served by `nodra-api`, which authenticates and forwards
+// {account_id, …} to the billing Worker over a service binding. No payment data ever travels here.
+
+/**
+ * `state` is login only (§11.3) and reads the database cache, never Paddle. The four POSTs need a live
+ * Write Capability Token with TRUSTED_SECURITY or ACCOUNT_SECURITY (RECOVERY_CONTROL → SCOPE_REQUIRED).
+ */
+export const billingRoutes = {
+  /** GET → BillingStateResponse. */
+  state: "/v1/billing",
+  /** POST BillingPlanRequest → CheckoutResponse. */
+  checkout: "/v1/billing/checkout",
+  /** POST BillingPlanRequest → BillingStateResponse (prorated immediately, in the subscription's currency). */
+  changePlan: "/v1/billing/change-plan",
+  /** POST, no body → PortalResponse. */
+  portal: "/v1/billing/portal",
+  /** POST, no body → KeepResponse: undoes a scheduled cancellation (a RESUME with origin USER, §35.12). */
+  keep: "/v1/billing/keep",
+} as const;
+
+export const PaidPlan = z.enum(["PRO", "MAX"]);
+export const BillingInterval = z.enum(["MONTH", "YEAR"]);
+export const BillingCurrency = z.enum(["EUR", "USD"]);
+export const BillingPlanRequest = z.strictObject({ plan: PaidPlan, interval: BillingInterval });
+export type BillingPlanRequest = z.infer<typeof BillingPlanRequest>;
+
+/**
+ * ADR-017 section 11. RATE_LIMITED, BILLING_BUSY and BILLING_UNAVAILABLE (billing or Paddle unreachable)
+ * are retryable. BILLING_REFUSED is not: Paddle refused the request definitively, or the billing
+ * configuration cannot serve it; the billing Worker has raised an operator alert.
+ */
+export const BillingErrorCode = z.enum([
+  "INVALID_STATE",
+  "SUBSCRIPTION_EXISTS",
+  "NO_SUBSCRIPTION",
+  "SUBSCRIPTION_CHANGE_PENDING",
+  "BILLING_BUSY",
+  "PAYMENT_FAILED",
+  "BILLING_UNAVAILABLE",
+  "BILLING_REFUSED",
+  "RATE_LIMITED",
+]);
+export type BillingErrorCode = z.infer<typeof BillingErrorCode>;
+const BillingFailure = z.object({ ok: z.literal(false), code: BillingErrorCode });
+
+/**
+ * §22 `getBilling`: the plan and the subscription that grants it, from the cache. Dates are RFC 3339.
+ * `limits` and `usage` (beyond §22's list) let the billing screen show usage against the plan.
+ */
+export const BillingState = z.object({
+  plan: z.enum(["FREE", "PRO", "MAX"]),
+  interval: BillingInterval.nullable(),
+  currency: BillingCurrency.nullable(),
+  status: z.enum(["active", "trialing", "past_due", "paused", "canceled"]).nullable(),
+  currentPeriodEndsAt: z.string().nullable(),
+  cancelAt: z.string().nullable(),
+  pastDue: z.boolean(),
+  retentionGraceUntil: z.string().nullable(),
+  limits: z.object({ quotaBytes: Uint, maxBlobBytes: Uint, maxVaults: Uint.nullable(), maxPlugins: Uint.nullable(), historyRetentionDays: Uint }),
+  usage: z.object({ bytes: Uint, vaults: Uint }),
+});
+export type BillingState = z.infer<typeof BillingState>;
+
+export const BillingStateResponse = z.discriminatedUnion("ok", [z.object({ ok: z.literal(true), billing: BillingState }), BillingFailure]);
+export type BillingStateResponse = z.infer<typeof BillingStateResponse>;
+
+/** `amount` is the configured list price ("58.99"): EUR includes VAT, USD is before tax (§40). */
+export const CheckoutResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), transactionId: z.string(), checkoutUrl: z.string(), currency: BillingCurrency, amount: z.string() }),
+  BillingFailure,
+]);
+export type CheckoutResponse = z.infer<typeof CheckoutResponse>;
+
+/** The portal URL is temporary: opened top level at once, never stored or logged. */
+export const PortalResponse = z.discriminatedUnion("ok", [z.object({ ok: z.literal(true), url: z.string() }), BillingFailure]);
+export type PortalResponse = z.infer<typeof PortalResponse>;
+
+export const KeepResponse = z.discriminatedUnion("ok", [z.object({ ok: z.literal(true) }), BillingFailure]);
+export type KeepResponse = z.infer<typeof KeepResponse>;

@@ -146,6 +146,10 @@ export interface ManifestCodec {
 export interface BlobCrypto extends ManifestCodec {
   /** Bytes the blob of this payload will declare (§11.1), known before encrypting (§12.1 batching). */
   declaredSize(payload: Uint8Array): number;
+  /**
+   * Rejects with an error whose `code` is `EPOCH_STALE` when `epochId` is not the vault's current
+   * write epoch as its verified chain knows it (§12.7); the runner then reads the write epoch again.
+   */
   encryptBlob(input: EncryptBlobInput): Promise<SealedBlob>;
 }
 

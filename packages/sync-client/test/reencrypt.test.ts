@@ -3,10 +3,11 @@ import { REENCRYPT_IN_FLIGHT as SERVER_IN_FLIGHT, gc, listToReencrypt, modelInva
 import type { Server } from "@nodra/sync-core/test-support/server";
 import { describe, expect, it } from "vitest";
 import type { Shell } from "../src/executor.js";
-import type { SyncBackend } from "../src/ports.js";
+import type { BlobCrypto, SyncBackend } from "../src/ports.js";
 import { REENCRYPT_IN_FLIGHT, type ReencryptPassResult, reencryptPass } from "../src/reencrypt.js";
 import { type Client, newMemory, tick } from "../src/runner.js";
 import { type VaultStore, closeVaultStore, initVault, loadVault, openVaultStore, takeLeadership } from "../src/store.js";
+import { VaultCryptoError } from "../src/vault-crypto.js";
 import { deviceLocal, freshIdb } from "./fixtures.js";
 import { NO_NET_FAULTS, devBlobCrypto, memBackend } from "./support/backend.js";
 import { memFs } from "./support/memfs.js";
@@ -21,7 +22,7 @@ type Op = keyof SyncBackend;
 type Crash = { readonly op: Op; readonly at: number; readonly when: "before" | "after" };
 
 /** One replica over the server model, with Dexie and a disk; `crash` kills it at one backend call. */
-async function harness(o: { crash?: Crash | null; broken?: (b: SyncBackend) => SyncBackend } = {}) {
+async function harness(o: { crash?: Crash | null; broken?: (b: SyncBackend) => SyncBackend; blobs?: (b: BlobCrypto) => BlobCrypto } = {}) {
   const idb = freshIdb();
   const dlc = await deviceLocal();
   const disk = memFs();
@@ -74,7 +75,7 @@ async function harness(o: { crash?: Crash | null; broken?: (b: SyncBackend) => S
       hex8: () => (++ids).toString(16).padStart(8, "0"),
       newId: (prefix) => `${prefix}${++ids}`,
     };
-    return { shell, backend: o.broken ? o.broken(backend) : backend, blobs: crypto, now: () => server.now, pendingBudgetBytes: 20000, memory: newMemory() };
+    return { shell, backend: o.broken ? o.broken(backend) : backend, blobs: o.blobs ? o.blobs(crypto) : crypto, now: () => server.now, pendingBudgetBytes: 20000, memory: newMemory() };
   };
   const h = {
     server,
@@ -347,5 +348,51 @@ describe("crash before and after every external effect of the re-encryption", ()
     if ((h.calls.get(crash.op) ?? 0) >= crash.at) expect(h.crashes).toBe(1);
     finished(h, before);
     expect(h.client.shell.state.facts.attempts.filter((a) => a.mutationId.startsWith(reencryptKey("")))).toEqual([]);
+  });
+});
+
+describe("§35.13 + §12.7: re-encryption seals only under the head of the verified chain (§39.2)", () => {
+  /** The model's crypto behind the real VaultCrypto's §12.7 check (`head`: the verified chain's head). */
+  const chainChecked = (head: () => string, sealedUnder: string[]) => (blobs: BlobCrypto): BlobCrypto => ({
+    ...blobs,
+    async encryptBlob(input) {
+      if (input.epochId !== head()) throw new VaultCryptoError("EPOCH_STALE", `epoch ${input.epochId} is not the head`);
+      sealedUnder.push(input.epochId);
+      return blobs.encryptBlob(input);
+    },
+  });
+
+  it("a server that keeps naming a pre-switch epoch as the write epoch gets nothing re-encrypted under it", async () => {
+    const sealedUnder: string[] = [];
+    const h = await harness({ blobs: chainChecked(() => "e3", sealedUnder) });
+    history(h.server);
+    await h.settle(); // the switch's e3 is in the replica's verified chain
+    // From now on the server says e2 — a pre-switch epoch the escrowed old key still opens — and accepts it.
+    h.server.epoch = "e2";
+    h.server.seq++;
+    h.server.events.push({ kind: "EPOCH_ROTATED", sequence: h.server.seq, epochId: "e2", batchIndex: 0, batchSize: 1 });
+    h.server.batchEnds.add(h.server.seq);
+    await h.settle();
+    expect(h.client.shell.state.facts.epochId).toBe("e2");
+    for (let i = 0; i < 3; i++) {
+      const r = await h.pass();
+      expect(r).toMatchObject({ swapped: 0 });
+      expect((r as ReencryptPassResult).error).toMatchObject({ code: "EPOCH_STALE" });
+    }
+    expect(sealedUnder).toEqual([]);
+    expect([...h.server.blobs.values()].filter((b) => b.forReencrypt !== null)).toEqual([]);
+    expect(listToReencrypt(h.server, null, 100)).toMatchObject({ kind: "PAGE", revisions: { length: 8 } });
+  });
+
+  it("a write epoch the facts have not caught up with yet: the refused pass ends, the tick learns the switch's epoch, and the re-encryption ends under it", async () => {
+    const sealedUnder: string[] = [];
+    const h = await harness({ blobs: chainChecked(() => "e3", sealedUnder) });
+    history(h.server);
+    const before = revisions(h.server);
+    // No settle: the facts still say e1, while the chain (and the server) are at e3.
+    expect(h.client.shell.state.facts.epochId).toBe("e1");
+    await h.untilDone();
+    finished(h, before);
+    expect(new Set(sealedUnder)).toEqual(new Set(["e3"]));
   });
 });

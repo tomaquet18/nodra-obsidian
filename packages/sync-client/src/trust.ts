@@ -883,16 +883,27 @@ export async function enrollReplica(o: EnrollOptions): Promise<TrustedIdentity> 
 
 /// --- §35.2 "Creación de cuenta", on the first client ------------------------------------------------
 
-/** What `accountState` tells a client that just logged in: has §35.2 run, and which vaults are live. */
+/**
+ * What `accountState` tells a client that just logged in: has §35.2 run, which vaults are live, and
+ * whether a deletion is scheduled (§35.11, §35.12) and until when it can be cancelled (`deleteAt`, Unix ms;
+ * the server's word, unsigned: it only decides what the screen offers).
+ */
 export interface AccountState {
   readonly hasRoot: boolean;
-  readonly vaults: readonly { readonly vaultId: string; readonly state: "ACTIVE" | "DELETING_SCHEDULED" }[];
+  readonly accountState: P.RootStateResponse["accountState"];
+  readonly deleteAt: number | null;
+  readonly vaults: readonly { readonly vaultId: string; readonly state: "ACTIVE" | "DELETING_SCHEDULED"; readonly deleteAt?: number | null }[];
 }
 
 /** §22 getRootState with the login alone (§11.3): what the next screen is — create, trust, or open. */
 export async function accountState(s: TrustSession, transport: AccountTransport = accountTransport(s)): Promise<AccountState> {
   const state = await transport.rootState();
-  return { hasRoot: state.profile !== null, vaults: state.vaults.map((v) => ({ vaultId: v.vaultId, state: v.state })) };
+  return {
+    hasRoot: state.profile !== null,
+    accountState: state.accountState,
+    deleteAt: state.deleteAt,
+    vaults: state.vaults.map((v) => ({ vaultId: v.vaultId, state: v.state, deleteAt: v.deleteAt })),
+  };
 }
 
 /** Code points an Encryption Password needs at least (§24 "requisitos mínimos de fuerza"; NOTES question 324). */

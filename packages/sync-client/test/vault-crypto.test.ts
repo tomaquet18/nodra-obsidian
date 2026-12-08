@@ -140,7 +140,8 @@ describe("sealing and opening on the real path (§31.3)", () => {
     const { crypto } = accessTo([fixture.first, fixture.second]);
     const epochId = epochOf(fixture.first);
     const payload = new TextEncoder().encode("secret");
-    const { ciphertext } = await crypto.encryptBlob({ epochId, blobId: BLOB_A, kind: "CONTENT", payload });
+    // Sealed before the rotation, when the first epoch was the head (§12.7).
+    const { ciphertext } = await accessTo([fixture.first]).crypto.encryptBlob({ epochId, blobId: BLOB_A, kind: "CONTENT", payload });
 
     expect(await failureOf(crypto.open({ epochId, blobId: BLOB_B, kind: "CONTENT", ciphertext }))).toBe("CORRUPTION_OR_MISBINDING");
     expect(await failureOf(crypto.open({ epochId: epochOf(fixture.second), blobId: BLOB_A, kind: "CONTENT", ciphertext }))).toBe("CORRUPTION_OR_MISBINDING");
@@ -170,10 +171,11 @@ describe("sealing and opening on the real path (§31.3)", () => {
 
 describe("content fingerprints (§31.4) and the §9 check", () => {
   it("the same bytes under the same epoch give the same fingerprint; another epoch gives another", async () => {
+    const before = accessTo([fixture.first]).crypto; // before the rotation
     const { crypto } = accessTo([fixture.first, fixture.second]);
     const payload = new TextEncoder().encode("dedup me");
-    const a = await crypto.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_A, kind: "CONTENT", payload });
-    const b = await crypto.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_B, kind: "CONTENT", payload });
+    const a = await before.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_A, kind: "CONTENT", payload });
+    const b = await before.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_B, kind: "CONTENT", payload });
     const c = await crypto.encryptBlob({ epochId: epochOf(fixture.second), blobId: BLOB_A, kind: "CONTENT", payload });
     expect(a.fingerprint).toMatch(/^[0-9a-f]{64}$/);
     expect(b.fingerprint).toBe(a.fingerprint); // dedup scope is vault + epoch, never the blob id
@@ -205,7 +207,7 @@ describe("epoch selection, rotation and coverage", () => {
     const { crypto } = accessTo([fixture.first, fixture.second]);
     const old = epochOf(fixture.first);
     const payload = new TextEncoder().encode("written before the rotation");
-    const sealed = await crypto.encryptBlob({ epochId: old, blobId: BLOB_A, kind: "CONTENT", payload });
+    const sealed = await accessTo([fixture.first]).crypto.encryptBlob({ epochId: old, blobId: BLOB_A, kind: "CONTENT", payload });
     // The write epoch has moved on; the read still names the epoch the blob was written under (§8).
     const fresh = await crypto.encryptBlob({ epochId: epochOf(fixture.second), blobId: BLOB_B, kind: "CONTENT", payload });
     expect(await crypto.open({ epochId: old, blobId: BLOB_A, kind: "CONTENT", ciphertext: sealed.ciphertext, expectFingerprint: sealed.fingerprint! })).toEqual(payload);
@@ -238,9 +240,10 @@ describe("epoch selection, rotation and coverage", () => {
     epochs = [fixture.first, fixture.second];
     await crypto.encryptBlob({ epochId: epochOf(fixture.second), blobId: BLOB_B, kind: "CONTENT", payload });
     expect(calls.count).toBe(2);
-    // The key is cached: sealing again under either epoch asks nobody.
+    // The key is cached: sealing again asks nobody, and the first epoch, no longer the head, is
+    // refused without asking either (§12.7).
     await crypto.encryptBlob({ epochId: epochOf(fixture.second), blobId: BLOB_A, kind: "CONTENT", payload });
-    await crypto.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_B, kind: "CONTENT", payload });
+    expect(await failureOf(crypto.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_B, kind: "CONTENT", payload }))).toBe("EPOCH_STALE");
     expect(calls.count).toBe(2);
   });
 
@@ -249,8 +252,10 @@ describe("epoch selection, rotation and coverage", () => {
     const { crypto } = accessTo([fixture.first, fixture.second], [fixture.second]);
     const payload = new TextEncoder().encode("must not be sealed");
     expect(await failureOf(crypto.encryptBlob({ epochId: epochOf(fixture.second), blobId: BLOB_A, kind: "CONTENT", payload }))).toBe("EPOCH_NOT_COVERED");
+    // Nor under the older epoch it still holds (§12.7): nothing new is written until the gap closes.
+    expect(await failureOf(crypto.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_A, kind: "CONTENT", payload }))).toBe("EPOCH_STALE");
     // Reading an old revision still works: the gap is per epoch, not per vault.
-    const sealed = await crypto.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_A, kind: "CONTENT", payload });
+    const sealed = await accessTo([fixture.first]).crypto.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_A, kind: "CONTENT", payload });
     expect(await crypto.open({ epochId: epochOf(fixture.first), blobId: BLOB_A, kind: "CONTENT", ciphertext: sealed.ciphertext })).toEqual(payload);
   });
 
@@ -278,6 +283,49 @@ describe("epoch selection, rotation and coverage", () => {
   it("an epoch id the chain does not contain at all is EPOCH_UNKNOWN, not a guess", async () => {
     const { crypto } = accessTo([fixture.first]);
     expect(await failureOf(crypto.encryptBlob({ epochId: "0190a1b2-0000-7000-8000-0000000000ff", blobId: BLOB_A, kind: "CONTENT", payload: new Uint8Array(1) }))).toBe("EPOCH_UNKNOWN");
+  });
+});
+
+describe("§12.7: new data is sealed only under the head of the verified chain (§39.1, §39.2)", () => {
+  // The write epoch is the server's word (getVaultState, EPOCH_ROTATED). A server that keeps naming an
+  // older epoch this replica still holds an envelope for — the one before a revocation, or before a
+  // SWITCH_TO_PRIVATE — would have it seal new content for the revoked device or the old operator key.
+  it("an older epoch of the chain, still covered, is refused for content and manifests alike: nothing is sealed", async () => {
+    const { crypto } = accessTo([fixture.first, fixture.second]);
+    const epochId = epochOf(fixture.first);
+    const payload = new TextEncoder().encode("written after the revocation");
+    expect(await failureOf(crypto.encryptBlob({ epochId, blobId: BLOB_A, kind: "CONTENT", payload }))).toBe("EPOCH_STALE");
+    expect(await failureOf(crypto.encryptBlob({ epochId, blobId: BLOB_A, kind: "MANIFEST", payload, binding }))).toBe("EPOCH_STALE");
+    // The head seals, and the older epoch still opens what was written under it (§8: reads name their epoch).
+    expect(await failureOf(crypto.encryptBlob({ epochId: epochOf(fixture.second), blobId: BLOB_A, kind: "CONTENT", payload }))).toBeNull();
+    const old = await accessTo([fixture.first]).crypto.encryptBlob({ epochId, blobId: BLOB_B, kind: "CONTENT", payload });
+    expect(await crypto.open({ epochId, blobId: BLOB_B, kind: "CONTENT", ciphertext: old.ciphertext })).toEqual(payload);
+  });
+
+  it("the check holds whatever the order: an epoch learned before the chain grew is refused once it has", async () => {
+    // The first seal under the first epoch proves a one-epoch chain; the rotation lands; a read of a
+    // revision of the second epoch extends the chain; the first epoch is no longer the head.
+    let epochs: readonly CreatedEpoch[] = [fixture.first];
+    const dir: EpochDirectory = { list: async () => ({ descriptors: epochs.map((e) => e.descriptor), envelopes: epochs.flatMap((e) => [...e.envelopes]) }) };
+    const access = epochAccess({ vaultId: fixture.vaultId, directory: dir, recipient: fixture.me, privateKey: fixture.world.privateKeys.get(idKey(fixture.me.recipientId))!, ...proofs(fixture.world) });
+    const crypto = vaultCrypto(access);
+    const payload = new TextEncoder().encode("x");
+    expect(await failureOf(crypto.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_A, kind: "CONTENT", payload }))).toBeNull();
+    epochs = [fixture.first, fixture.second];
+    const fresh = await vaultCrypto(accessTo([fixture.first, fixture.second]).access).encryptBlob({ epochId: epochOf(fixture.second), blobId: BLOB_B, kind: "CONTENT", payload });
+    expect(await crypto.open({ epochId: epochOf(fixture.second), blobId: BLOB_B, kind: "CONTENT", ciphertext: fresh.ciphertext })).toEqual(payload);
+    expect(await failureOf(crypto.encryptBlob({ epochId: epochOf(fixture.first), blobId: BLOB_A, kind: "CONTENT", payload }))).toBe("EPOCH_STALE");
+  });
+
+  it("a rotation the replica has not seen yet (the server's epoch is newer than its chain) refreshes the chain and seals", async () => {
+    let epochs: readonly CreatedEpoch[] = [fixture.first];
+    const dir: EpochDirectory = { list: async () => ({ descriptors: epochs.map((e) => e.descriptor), envelopes: epochs.flatMap((e) => [...e.envelopes]) }) };
+    const access = epochAccess({ vaultId: fixture.vaultId, directory: dir, recipient: fixture.me, privateKey: fixture.world.privateKeys.get(idKey(fixture.me.recipientId))!, ...proofs(fixture.world) });
+    const crypto = vaultCrypto(access);
+    await access.epochKey(epochOf(fixture.first));
+    epochs = [fixture.first, fixture.second];
+    expect(await failureOf(crypto.encryptBlob({ epochId: epochOf(fixture.second), blobId: BLOB_A, kind: "CONTENT", payload: new Uint8Array(1) }))).toBeNull();
+    expect(access.chain()?.epochIds.map(idKey)).toEqual([fixture.first, fixture.second].map((e) => idKey(e.descriptor.epoch_id)));
   });
 });
 

@@ -141,8 +141,12 @@ describe("events, heads and content: manifests are opened into paths", () => {
   it("a page becomes SyncEvents with paths; a manifest is fetched once", async () => {
     const server = scripted({
       [`GET ${routes.listEvents(V, 0, 500)}`]: [200, { kind: "PAGE", events: [revisionEvent(1), { sequence: 2, eventType: "EPOCH_ROTATED", epochId: id(99), batchIndex: 0, batchSize: 1 }] }],
-      [`GET ${routes.listEvents(V, 2, 500)}`]: [200, { kind: "PAGE", events: [{ ...revisionEvent(1), sequence: 3, revisionId: id(3), parentRevisionId: id(1) }] }],
+      // Revision 3 of the same object has its own manifest (§8: a manifest is specific to its revision).
+      [`GET ${routes.listEvents(V, 2, 500)}`]: [200, { kind: "PAGE", events: [{ ...revisionEvent(1), sequence: 3, revisionId: id(3), parentRevisionId: id(1), manifestBlobId: id(13) }] }],
       [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), manifestFor(1, "notes/a.md", id(31))),
+      [`GET ${routes.blob(V, id(13))}`]: sealed(id(13), manifestFor(3, "notes/a.md", id(31), { parentRevisionId: id(1), content: { blobId: id(21), epochId: E, fingerprint: "", plaintextSize: 0 } })),
+      // Revision 1 named again, by its head, under the binding it was opened with.
+      [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 3, epochId: id(99), heads: [{ objectId: id(31), head: head(1) }] }],
     });
     const b = backendOver(server);
     expect(await b.listEvents(0)).toEqual({
@@ -153,6 +157,7 @@ describe("events, heads and content: manifests are opened into paths", () => {
       ],
     });
     expect(await b.listEvents(2)).toMatchObject({ kind: "PAGE", events: [{ revisionId: id(3), parentRevisionId: id(1), path: "notes/a.md" }] });
+    expect((await b.getVaultState()).heads).toMatchObject([{ head: { revisionId: id(1), path: "notes/a.md" } }]);
     expect(server.seen.filter((s) => s.path === routes.blob(V, id(11)))).toHaveLength(1);
   });
 
@@ -217,15 +222,31 @@ describe("events, heads and content: manifests are opened into paths", () => {
     const newManifest = sealed(id(45), manifestFor(5, "a.md", id(31), { content: { blobId: id(55), epochId: E2, fingerprint: "", plaintextSize: 0 } }));
 
     it("BLOB_NOT_FOUND on the recorded ref: the head is read again and its new blob downloaded; the plaintext is the same", async () => {
+      // The instance opened revision 5's old manifest (15 → content 25) before the swap.
+      let heads = [{ objectId: id(31), head: head(5) }];
       const server = scripted({
+        [`GET ${routes.blob(V, id(15))}`]: sealed(id(15), manifestFor(5, "a.md", id(31))),
         [`GET ${routes.blob(V, id(25))}`]: [404, { error: "BLOB_NOT_FOUND" }],
-        [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 5, epochId: E2, heads: [{ objectId: id(31), head: swapped() }] }],
+        [`GET ${routes.vaultState(V)}`]: () => [200, { kind: "STATE", sequence: 5, epochId: E2, heads }],
         [`GET ${routes.blob(V, id(45))}`]: newManifest,
         [`GET ${routes.blob(V, id(55))}`]: sealed(id(55), "unchanged"),
       });
       const b = backendOver(server);
+      await b.getVaultState();
+      heads = [{ objectId: id(31), head: swapped() }];
+      server.seen.length = 0;
       expect(await b.readRevision(id(5), { blobId: id(25), epochId: E }, 5)).toEqual({ kind: "CONTENT", plaintext: utf8("unchanged") });
       expect(server.seen.map((s) => s.path)).toEqual([routes.blob(V, id(25)), routes.vaultState(V), routes.blob(V, id(45)), routes.blob(V, id(55))]);
+    });
+
+    it("after a restart the old recorded ref is not even tried: the manifest §9 needs is read first, and it names the new blob", async () => {
+      const server = scripted({
+        [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 5, epochId: E2, heads: [{ objectId: id(31), head: swapped() }] }],
+        [`GET ${routes.blob(V, id(45))}`]: newManifest,
+        [`GET ${routes.blob(V, id(55))}`]: sealed(id(55), "unchanged"),
+      });
+      expect(await backendOver(server).readRevision(id(5), { blobId: id(25), epochId: E }, 5)).toEqual({ kind: "CONTENT", plaintext: utf8("unchanged") });
+      expect(server.seen.map((s) => s.path)).toEqual([routes.vaultState(V), routes.blob(V, id(45)), routes.blob(V, id(55))]);
     });
 
     it("a revision that is no longer a head is read again from its own REVISION event (listEvents from its sequence)", async () => {
@@ -284,12 +305,17 @@ describe("events, heads and content: manifests are opened into paths", () => {
     ]);
   });
 
-  it("after a restart readRevision reads a non-head revision through the ref recorded in S or R (NOTES question 99)", async () => {
-    const server = scripted({ [`GET ${routes.blob(V, id(24))}`]: sealed(id(24), "merge base") });
+  it("after a restart readRevision reads a non-head revision recorded in S or R through its own event, manifest first (NOTES question 99, §9)", async () => {
+    const server = scripted({
+      [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 9, epochId: E, heads: [] }],
+      [`GET ${routes.listEvents(V, 3, 500)}`]: [200, { kind: "PAGE", events: [revisionEvent(4)] }],
+      [`GET ${routes.blob(V, id(14))}`]: sealed(id(14), manifestFor(4, "base.md", id(34))),
+      [`GET ${routes.blob(V, id(24))}`]: sealed(id(24), "merge base"),
+    });
     const b = backendOver(server); // a fresh instance: it has learned nothing
-    expect(await b.readRevision(id(4), { blobId: id(24), epochId: E })).toEqual({ kind: "CONTENT", plaintext: utf8("merge base") });
+    expect(await b.readRevision(id(4), { blobId: id(24), epochId: E }, 4)).toEqual({ kind: "CONTENT", plaintext: utf8("merge base") });
     expect(await b.readRevision(id(6), null)).toEqual({ kind: "PRUNED" }); // a delete has no content
-    expect(server.seen.map((s) => s.path)).toEqual([routes.blob(V, id(24))]); // no getVaultState
+    expect(server.seen.map((s) => s.path)).toEqual([routes.vaultState(V), routes.listEvents(V, 3, 500), routes.blob(V, id(14)), routes.blob(V, id(24))]);
   });
 
   it("a blob bound to another id fails to open (the opener's check reaches the caller)", async () => {
@@ -317,6 +343,137 @@ describe("events, heads and content: manifests are opened into paths", () => {
     });
     reply = { kind: "REJECTED", code: "INVALID_BATCH", heads: [], blobs: [], invalid: [{ index: 0, objectId: id(31) }] };
     expect(await b.commitMutation(input)).toEqual({ kind: "REJECTED", code: "INVALID_BATCH", heads: [], invalidObjects: [id(31)] });
+  });
+});
+
+describe("a malicious server cannot rebind a manifest the client already opened (§8, §31.3, §39.1)", () => {
+  // §8: "El manifest es específico de su revisión". A server that names an opened manifest blob again
+  // under another identity is replaying it (an old version as a new head, or one object's content as
+  // another's); the cache must not let it skip the §31.3 binding the first open checked.
+  it.each<[string, Record<string, unknown>]>([
+    ["another object and revision", { objectId: id(32), revisionId: id(2) }],
+    ["the same object, another revision (an old version replayed as a new head)", { objectId: id(31), revisionId: id(2), parentRevisionId: id(1) }],
+    ["the same revision with another parent", { objectId: id(31), revisionId: id(1), parentRevisionId: id(9) }],
+    ["the same revision under another epoch", { objectId: id(31), revisionId: id(1), manifestEpochId: id(102) }],
+  ])("an event naming it under %s is CORRUPTION_OR_MISBINDING, and no page reaches the planner", async (_, over) => {
+    const server = scripted({
+      [`GET ${routes.listEvents(V, 0, 500)}`]: [200, { kind: "PAGE", events: [revisionEvent(1)] }],
+      [`GET ${routes.listEvents(V, 1, 500)}`]: [200, { kind: "PAGE", events: [{ ...revisionEvent(1), sequence: 2, mutationId: id(42), ...over }] }],
+      [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), manifestFor(1, "a.md", id(31))),
+    });
+    const b = backendOver(server);
+    await b.listEvents(0); // manifest 11 opened, under (31, 1, null) and epoch E, and cached
+    expect((await rejected(b.listEvents(1))).code).toBe("CORRUPTION_OR_MISBINDING");
+    expect(server.seen.filter((s) => s.path === routes.blob(V, id(11)))).toHaveLength(1); // refused from the cache
+  });
+
+  it("a head naming it under another revision is refused too; the head of its own revision still reads from the cache", async () => {
+    const server = scripted({
+      [`GET ${routes.listEvents(V, 0, 500)}`]: [200, { kind: "PAGE", events: [revisionEvent(1)] }],
+      [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), manifestFor(1, "a.md", id(31))),
+      [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 2, epochId: E, heads: [{ objectId: id(31), head: head(2, { manifestBlobId: id(11), contentBlobId: id(21) }) }] }],
+    });
+    const b = backendOver(server);
+    await b.listEvents(0);
+    expect((await rejected(b.getVaultState())).code).toBe("CORRUPTION_OR_MISBINDING");
+
+    const honest = scripted({
+      [`GET ${routes.listEvents(V, 0, 500)}`]: [200, { kind: "PAGE", events: [revisionEvent(1)] }],
+      [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), manifestFor(1, "a.md", id(31))),
+      [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 1, epochId: E, heads: [{ objectId: id(31), head: head(1, { createdSequence: 1 }) }] }],
+    });
+    const h = backendOver(honest);
+    await h.listEvents(0);
+    expect((await h.getVaultState()).heads[0]!.head).toMatchObject({ revisionId: id(1), path: "a.md" });
+    expect(honest.seen.filter((s) => s.path === routes.blob(V, id(11)))).toHaveLength(1);
+  });
+
+  it("the server's `deleted` must be the manifest's: a live manifest named as a delete (or the reverse) is refused", async () => {
+    const asDelete = { ...revisionEvent(1), deleted: true, contentBlobId: undefined, contentEpochId: undefined };
+    const liveAsDelete = scripted({
+      [`GET ${routes.listEvents(V, 0, 500)}`]: [200, { kind: "PAGE", events: [asDelete] }],
+      [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), manifestFor(1, "a.md", id(31))),
+    });
+    expect((await rejected(backendOver(liveAsDelete).listEvents(0))).code).toBe("CORRUPTION_OR_MISBINDING");
+
+    const deleteAsLive = scripted({
+      [`GET ${routes.listEvents(V, 0, 500)}`]: [200, { kind: "PAGE", events: [revisionEvent(1)] }],
+      [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), manifestFor(1, "a.md", id(31), { deleted: true, content: undefined })),
+    });
+    expect((await rejected(backendOver(deleteAsLive).listEvents(0))).code).toBe("CORRUPTION_OR_MISBINDING");
+
+    const headAsDelete = scripted({
+      [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 1, epochId: E, heads: [{ objectId: id(31), head: head(1, { deleted: true, contentBlobId: null, contentEpochId: null }) }] }],
+      [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), manifestFor(1, "a.md", id(31))),
+    });
+    expect((await rejected(backendOver(headAsDelete).getVaultState())).code).toBe("CORRUPTION_OR_MISBINDING");
+
+    // The same delete, vouched for by its own manifest, goes through.
+    const honest = scripted({
+      [`GET ${routes.listEvents(V, 0, 500)}`]: [200, { kind: "PAGE", events: [asDelete] }],
+      [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), manifestFor(1, "a.md", id(31), { deleted: true, content: undefined })),
+    });
+    expect(await backendOver(honest).listEvents(0)).toMatchObject({ kind: "PAGE", events: [{ revisionId: id(1), deleted: true, content: null }] });
+
+    // §35.13 copies `deleted` into the re-encrypted manifest: the listed one must be the manifest's too.
+    const listedAsDelete = scripted({
+      [`GET ${routes.revisionsToReencrypt(V, null, 2)}`]: [200, { kind: "PAGE", revisions: [{ revisionId: id(1), objectId: id(31), parentRevisionId: null, deleted: true, manifestBlobId: id(11), manifestEpochId: E, contentBlobId: null, contentEpochId: null }], next: null }],
+      [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), manifestFor(1, "a.md", id(31))),
+    });
+    expect((await rejected(backendOver(listedAsDelete).listRevisionsToReencrypt(null, 2))).code).toBe("CORRUPTION_OR_MISBINDING");
+  });
+
+  it("Phase 0: a manifest that declares no identity (path only, the dev codec) makes no claim about `deleted` either", async () => {
+    const server = scripted({
+      [`GET ${routes.listEvents(V, 0, 500)}`]: [200, { kind: "PAGE", events: [{ ...revisionEvent(1), deleted: true, contentBlobId: undefined, contentEpochId: undefined }] }],
+      [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), JSON.stringify({ path: "a.md" })),
+    });
+    expect(await backendOver(server).listEvents(0)).toMatchObject({ kind: "PAGE", events: [{ deleted: true, path: "a.md" }] });
+  });
+});
+
+describe("§9 is not skipped after a restart: no content opens without the manifest that vouches for it", () => {
+  // A fresh instance (a restart) has opened no manifest. The content AAD of §31.3 names only the vault,
+  // the epoch and the blob, so another file's blob of the same epoch opens fine: only the manifest can say
+  // it is the wrong one.
+  it("a server that points the revision at another file's blob is refused, and nothing comes back", async () => {
+    const server = scripted({
+      [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 5, epochId: E, heads: [{ objectId: id(31), head: head(5, { contentBlobId: id(26) }) }] }],
+      [`GET ${routes.blob(V, id(15))}`]: sealed(id(15), manifestFor(5, "a.md", id(31))), // content 25
+      [`GET ${routes.blob(V, id(26))}`]: sealed(id(26), "another file's secret"),
+    });
+    const b = backendOver(server);
+    expect((await rejected(b.readRevision(id(5), { blobId: id(26), epochId: E }, 5))).code).toBe("CORRUPTION_OR_MISBINDING");
+  });
+
+  it("a revision whose manifest the server no longer gives is unavailable (PRUNED): its recorded blob is never opened", async () => {
+    const server = scripted({
+      [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 9, epochId: E, heads: [] }],
+      [`GET ${routes.listEvents(V, 3, 500)}`]: [200, { kind: "CURSOR_EXPIRED" }],
+      [`GET ${routes.blob(V, id(24))}`]: sealed(id(24), "unvouched"),
+    });
+    const b = backendOver(server);
+    expect(await b.readRevision(id(4), { blobId: id(24), epochId: E }, 4)).toEqual({ kind: "PRUNED" });
+    expect(await b.readRevision(id(4), { blobId: id(24), epochId: E })).toEqual({ kind: "PRUNED" }); // no sequence to look for
+    expect(server.seen.filter((s) => s.path === routes.blob(V, id(24)))).toHaveLength(0);
+  });
+
+  it("a manifest that declares its identity and a live revision but no content vouches for nothing: refused", async () => {
+    const server = scripted({
+      [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 5, epochId: E, heads: [{ objectId: id(31), head: head(5) }] }],
+      [`GET ${routes.blob(V, id(15))}`]: sealed(id(15), manifestFor(5, "a.md", id(31), { content: undefined })),
+      [`GET ${routes.blob(V, id(25))}`]: sealed(id(25), "unvouched"),
+    });
+    expect((await rejected(backendOver(server).readRevision(id(5)))).code).toBe("CORRUPTION_OR_MISBINDING");
+  });
+
+  it("Phase 0 only: a manifest that declares no identity (path only, the dev codec) makes no claim about the blob", async () => {
+    const server = scripted({
+      [`GET ${routes.vaultState(V)}`]: [200, { kind: "STATE", sequence: 5, epochId: E, heads: [{ objectId: id(31), head: head(5) }] }],
+      [`GET ${routes.blob(V, id(15))}`]: sealed(id(15), JSON.stringify({ path: "a.md" })),
+      [`GET ${routes.blob(V, id(25))}`]: sealed(id(25), "dev"),
+    });
+    expect(await backendOver(server).readRevision(id(5))).toEqual({ kind: "CONTENT", plaintext: utf8("dev") });
   });
 });
 

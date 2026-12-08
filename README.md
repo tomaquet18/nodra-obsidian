@@ -17,8 +17,8 @@ your account key so it can help you recover access (see below).
 
 Nodra is a service with a free plan: 1 vault, 500 MB, 2 plugin installations and 7 days of version history.
 Paid plans (Pro, Max) add storage, vaults, unlimited plugin installations and longer history; see
-[nodranotes.com/#pricing](https://nodranotes.com/#pricing). Payments are handled on nodranotes.com by Paddle,
-Nodra's reseller; the plugin never asks for payment details.
+[nodranotes.com/#pricing](https://nodranotes.com/#pricing). Payments are handled on nodranotes.com through
+Stripe; the plugin never asks for payment details.
 
 ## Getting started
 

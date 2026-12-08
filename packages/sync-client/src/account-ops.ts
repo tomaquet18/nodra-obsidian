@@ -20,7 +20,11 @@
 //     applied `bundle_id` is answered its stored result before any state check — so the row goes and
 //     the operation is built again from a freshly proved view, with a new `bundle_id`.
 import {
+  cancelDeleteAccount,
+  cancelDeleteVault,
   createVault,
+  deleteAccount,
+  deleteVault,
   idKey,
   liveVaults,
   openEscrowedRecoveryKeys,
@@ -77,7 +81,15 @@ const PENDING = SECURITY_BUNDLE;
 
 /** The row §35.1 asks for: the exact bytes of a bundle sent (or about to be) and not yet answered. */
 interface PendingBundle {
-  readonly operation: "REVOKE_CLIENT" | "CREATE_VAULT" | "SWITCH_TO_PRIVATE" | "SWITCH_TO_MANAGED";
+  readonly operation:
+    | "REVOKE_CLIENT"
+    | "CREATE_VAULT"
+    | "SWITCH_TO_PRIVATE"
+    | "SWITCH_TO_MANAGED"
+    | "DELETE_VAULT"
+    | "CANCEL_DELETE_VAULT"
+    | "DELETE_ACCOUNT"
+    | "CANCEL_DELETE_ACCOUNT";
   /** The serialized SecurityBundle, hex: what is resent, byte for byte. */
   readonly bundle: string;
   /** The account pins it establishes once applied (§28.3, §26); only ever raised (`laterPins`). */
@@ -301,6 +313,11 @@ async function operate<T, U extends UnlockedAccount = OperationUnlock>(
     if (settled.answer.code === "RECOVERY_REQUEST_REQUIRED" || settled.answer.code === "RECOVERY_NOT_MATURE") {
       throw new TrustError(settled.answer.code, `${operation} in a Private account needs a request that has waited the recovery delay (§35.15)`);
     }
+    // §35.12 step 2: retryable only after a new login, which this call cannot do. Nothing was consumed
+    // or stored (§35.1), so the caller logs in again and calls again (`withRelogin`).
+    if (settled.answer.code === "REAUTH_REQUIRED") {
+      throw new TrustError("REAUTH_REQUIRED", `${operation} in a Managed account needs a login of the last 5 minutes (§35.12 step 2)`);
+    }
     if (!settled.answer.retryable) throw new TrustError("OPERATION_REJECTED", `${operation} refused: ${settled.answer.code}`);
     lastCode = settled.answer.code;
   }
@@ -365,6 +382,87 @@ export async function createVaultFromClient(o: SecurityOperationOptions): Promis
     });
     return { serializedBundle: created.serializedBundle, pins: created.pins, result: vaultId };
   });
+}
+
+// --- §35.11 / §35.12 deletions -----------------------------------------------------------------------
+
+/** A deletion changes no root, registry, config or epoch: the pins it leaves are the view's own. */
+function viewPins(view: AccountView): ClientPins {
+  return {
+    rootGeneration: view.root.root_generation,
+    rootHash: view.rootHash,
+    genesisRootHash: view.genesisRootHash,
+    registryVersion: view.registry.registry_version,
+    registryHash: view.registryHash,
+    configVersion: view.configVersion,
+    epochs: view.vaults.flatMap((v) => (v.current === null ? [] : [{ vaultId: v.vaultId, epochId: v.current.epochId, descriptorHash: v.current.descriptorHash }])),
+  };
+}
+
+/** §35.11 step 5 / §35.12: a fresh 16-byte nonce for every build; a repeat answers NONCE_REUSED. */
+const freshNonce = () => crypto.getRandomValues(new Uint8Array(16));
+
+type DeletionBuilder = typeof deleteAccount;
+type VaultDeletionBuilder = typeof deleteVault;
+
+function accountDeletion(o: SecurityOperationOptions, operation: "DELETE_ACCOUNT" | "CANCEL_DELETE_ACCOUNT", builder: DeletionBuilder): Promise<void> {
+  return operate(o, operation, async (unlocked) => {
+    const built = await builder({ view: unlocked.view, bundleId: uuidToBytes(uuidv7()), nonce: freshNonce(), keys: { signingKey: unlocked.unlock.signingKey } });
+    return { serializedBundle: built.serializedBundle, pins: viewPins(unlocked.view), result: undefined };
+  });
+}
+
+function vaultDeletion(o: SecurityOperationOptions & { readonly vaultId: string }, operation: "DELETE_VAULT" | "CANCEL_DELETE_VAULT", builder: VaultDeletionBuilder): Promise<void> {
+  return operate(o, operation, async (unlocked) => {
+    const vaultId = uuidToBytes(o.vaultId);
+    if (!unlocked.view.vaults.some((v) => idKey(v.vaultId) === idKey(vaultId))) throw new TrustError("INVALID_TARGET", `the verified state lists no vault ${o.vaultId}`);
+    const built = await builder({ view: unlocked.view, bundleId: uuidToBytes(uuidv7()), nonce: freshNonce(), keys: { signingKey: unlocked.unlock.signingKey }, vaultId });
+    return { serializedBundle: built.serializedBundle, pins: viewPins(unlocked.view), result: undefined };
+  });
+}
+
+/**
+ * §35.12 "Borrar la cuenta" from this trusted client, with Root Unlock: the account goes to
+ * DELETING_SCHEDULED for 14 days (its subscription stops renewing in the same transaction), then the
+ * scheduled Worker purges it. On a Managed account the Worker also wants a login of the last 5 minutes:
+ * REAUTH_REQUIRED (`withRelogin` logs in again and calls again).
+ */
+export const scheduleAccountDeletion = (o: SecurityOperationOptions): Promise<void> => accountDeletion(o, "DELETE_ACCOUNT", deleteAccount);
+
+/** §35.12 the cancellation, with the root (Root Unlock); the kit can cancel too (`cancelAccountDeletionWithKit`). */
+export const cancelAccountDeletion = (o: SecurityOperationOptions): Promise<void> => accountDeletion(o, "CANCEL_DELETE_ACCOUNT", cancelDeleteAccount);
+
+/** §35.11 "Borrar un vault" from this trusted client; the UI confirmed it by the vault's name (step 2). */
+export const scheduleVaultDeletion = (o: SecurityOperationOptions & { readonly vaultId: string }): Promise<void> => vaultDeletion(o, "DELETE_VAULT", deleteVault);
+
+/** §35.11 step 5, with the root; only while the account itself is ACTIVE (§35.12). */
+export const cancelVaultDeletion = (o: SecurityOperationOptions & { readonly vaultId: string }): Promise<void> => vaultDeletion(o, "CANCEL_DELETE_VAULT", cancelDeleteVault);
+
+/**
+ * An operation of a client holding a login's access token, run again with a new login when the Worker
+ * answers REAUTH_REQUIRED (§35.12 step 2). `relogin` yields the new session's access token, or null when
+ * the user does not log in again (then the REAUTH_REQUIRED is thrown). Resolves with the token that worked.
+ */
+export async function withRelogin(o: {
+  readonly accessToken: string;
+  readonly run: (accessToken: string) => Promise<void>;
+  readonly relogin: () => Promise<string | null>;
+  readonly onPhase?: (phase: RecoveryPhase) => void;
+}): Promise<{ readonly accessToken: string }> {
+  let accessToken = o.accessToken;
+  for (;;) {
+    o.onPhase?.("RECOVERING");
+    try {
+      await o.run(accessToken);
+      return { accessToken };
+    } catch (e) {
+      if (!(e instanceof TrustError && e.code === "REAUTH_REQUIRED")) throw e;
+      o.onPhase?.("REAUTH");
+      const token = await o.relogin();
+      if (token === null) throw e;
+      accessToken = token;
+    }
+  }
 }
 
 // --- §35.13 SWITCH_TO_PRIVATE ------------------------------------------------------------------------

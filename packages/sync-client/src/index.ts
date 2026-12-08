@@ -21,6 +21,7 @@ export * from "./vault-crypto.js";
 export * from "./directory.js";
 export * from "./trust.js";
 export * from "./security-events.js";
+export * from "./billing.js";
 export * from "./session.js";
 export * from "./supabase-auth.js";
 export * from "./oauth-flow.js";

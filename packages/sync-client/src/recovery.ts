@@ -16,8 +16,19 @@
 // is judged against what `getRootState` then says — a request that is already ours is ours, a veto of
 // a request that is no longer live has nothing left to do. Which of two attempts lands changes nothing
 // the user keeps, so no §35.1 row is needed (as in `recoverManagedAccount`).
-import { openRecoveryKit, proveCapabilityWithDecryptKey, recoveryRequestPhase, requestRecovery, rootRecipients, cancelRecovery, verifyRecoveryRequest, vetoRecovery } from "@nodra/key-lifecycle";
-import type { BuiltRecoveryRecord, RecoveryRecordBundleRequest, RecoveryRecordView, RecoveryRequestKind } from "@nodra/key-lifecycle";
+import {
+  cancelDeleteAccount,
+  cancelDeleteVault,
+  openRecoveryKit,
+  proveCapabilityWithDecryptKey,
+  recoveryRequestPhase,
+  requestRecovery,
+  rootRecipients,
+  cancelRecovery,
+  verifyRecoveryRequest,
+  vetoRecovery,
+} from "@nodra/key-lifecycle";
+import type { AccountView, BuiltRecoveryRecord, RecoveryRecordBundleRequest, RecoveryRecordView, RecoveryRequestKind } from "@nodra/key-lifecycle";
 import * as P from "@nodra/protocol";
 import { v7 as uuidv7 } from "uuid";
 import { type CapabilitySession, capabilitySession } from "./capability.js";
@@ -111,9 +122,9 @@ export async function maturedRequestProblem(o: RecoveryContext, kind: RecoveryRe
 const MAX_SENDS = 3;
 const MAX_BUILDS = 3;
 
-/** One built record and the capability that carries it, for one attempt. */
+/** One built bundle (a record, or a kit-signed cancellation) and the capability that carries it, for one attempt. */
 interface Attempt {
-  readonly built: BuiltRecoveryRecord;
+  readonly built: { readonly serializedBundle: Uint8Array };
   readonly capability: CapabilitySession;
 }
 
@@ -242,15 +253,11 @@ export interface KitRecoveryOptions extends RecoveryContext {
 }
 
 /**
- * A role-3 attempt: the root chain proved from GENESIS (through the pins when given), the kit opened
- * and checked against the root in force (§27.3 steps 1–2, against the kit's own genesis), a
- * RECOVERY_CONTROL capability proved with its decrypt key, and its Recovery Authority signing.
+ * The role-3 half of an attempt: the root chain proved from GENESIS (through the pins when given), the
+ * kit opened and checked against the root in force (§27.3 steps 1–2, against the kit's own genesis),
+ * and a RECOVERY_CONTROL capability proved with its decrypt key. Its Recovery Authority signs.
  */
-async function kitAttempt(
-  o: KitRecoveryOptions,
-  sign: (request: RecoveryRecordBundleRequest) => Promise<BuiltRecoveryRecord>,
-  record: { readonly requestId: string; readonly kind: RecoveryRequestKind },
-): Promise<Attempt> {
+async function kitSession(o: KitRecoveryOptions) {
   const transport = o.transport ?? accountTransport(o);
   const account = uuidToBytes(o.accountId);
   const state = await transport.rootState();
@@ -265,15 +272,7 @@ async function kitAttempt(
     currentDescriptor: root.root.descriptor,
   });
   if (!opened.ok) throw new TrustError("RECOVERY_KIT_REJECTED", `${opened.failure.code}: ${opened.failure.message}`);
-  const view: RecoveryRecordView = {
-    accountId: account,
-    root: root.root.descriptor,
-    rootHash: root.root.rootHash,
-    registry: registry.registry,
-    // §26: the plaintext copy in force; a record installs no config, it only carries the CAS triple.
-    configVersion: state.configVersion,
-  };
-  const built = await sign({ view, bundleId: uuidToBytes(uuidv7()), requestId: uuidToBytes(record.requestId), kind: record.kind, signingKey: opened.value.authorityKey });
+  const configVersion = state.configVersion;
   // §11.3: RECOVERY_CONTROL, proved with the kit's decrypt key; no replica.
   const capability = capabilitySession({
     baseUrl: o.baseUrl,
@@ -284,7 +283,31 @@ async function kitAttempt(
     recipientId: uuidOf((await rootRecipients(root.root.descriptor))[1]!.recipientId),
     prove: (input) => proveCapabilityWithDecryptKey({ privateKey: opened.value.encryptionKey, ...input }),
   });
-  return { built, capability };
+  return { account, root, registry, configVersion, authorityKey: opened.value.authorityKey, capability };
+}
+
+/** A role-3 record attempt (§35.15): the kit's session, and its Recovery Authority signing the record. */
+async function kitAttempt(
+  o: KitRecoveryOptions,
+  sign: (request: RecoveryRecordBundleRequest) => Promise<BuiltRecoveryRecord>,
+  record: { readonly requestId: string; readonly kind: RecoveryRequestKind },
+): Promise<Attempt> {
+  const k = await kitSession(o);
+  const view: RecoveryRecordView = {
+    accountId: k.account,
+    root: k.root.root.descriptor,
+    rootHash: k.root.root.rootHash,
+    registry: k.registry.registry,
+    // §26: the plaintext copy in force; a record installs no config, it only carries the CAS triple.
+    configVersion: k.configVersion,
+  };
+  try {
+    const built = await sign({ view, bundleId: uuidToBytes(uuidv7()), requestId: uuidToBytes(record.requestId), kind: record.kind, signingKey: k.authorityKey });
+    return { built, capability: k.capability };
+  } catch (e) {
+    k.capability.forget();
+    throw e;
+  }
 }
 
 /** §35.7 phase 1: a RECOVERY_RESET request signed with the Recovery Kit in force (login + kit). */
@@ -306,3 +329,55 @@ export async function cancelRecoveryWithKit(o: KitRecoveryOptions & { readonly r
   if (o.request.kind !== "RECOVERY_RESET") throw new TrustError("WRONG_MODE", `a ${o.request.kind} request is cancelled with Password + Secret Key (§35.15)`);
   await deliver(o, "RECOVERY_CANCEL", () => kitAttempt(o, cancelRecovery, o.request), ended(o.request.requestId));
 }
+
+// --- §35.11 / §35.12: the kit cancels a scheduled deletion (ADR-022) -------------------------------
+
+/**
+ * A kit-signed cancellation (role 3 · RECOVERY_CONTROL), "sin delay ni veto": no authority changes and
+ * no envelope is created, so anyone with the login and the Recovery Kit in force can always take a
+ * scheduled deletion back, even against whoever holds Password + Secret Key (§35.15 "Consecuencias
+ * aceptadas"). Sent like a record: a lost answer resends the SAME bytes, a stale one builds again, and a
+ * definitive refusal is checked against what getRootState then says (already cancelled: done).
+ */
+async function cancelWithKit(o: KitRecoveryOptions, vaultId: string | null): Promise<void> {
+  const operation = vaultId === null ? "CANCEL_DELETE_ACCOUNT" : "CANCEL_DELETE_VAULT";
+  const transport = o.transport ?? accountTransport(o);
+  const cancelled = async () => {
+    const state = await transport.rootState();
+    if (vaultId === null) return state.accountState === "ACTIVE";
+    return state.vaults.find((v) => v.vaultId === vaultId)?.state === "ACTIVE";
+  };
+  let last = "";
+  for (let builds = 0; builds < MAX_BUILDS; builds++) {
+    const k = await kitSession(o);
+    const view: AccountView = {
+      accountId: k.account,
+      root: k.root.root.descriptor,
+      rootHash: k.root.root.rootHash,
+      genesisRootHash: k.root.root.genesisRootHash ?? k.root.root.rootHash,
+      registry: k.registry.registry,
+      registryHash: k.registry.registryHash,
+      configVersion: k.configVersion,
+      // A cancellation names no epoch: the vault list is not part of what it signs or carries.
+      vaults: [],
+    };
+    try {
+      const request = { view, bundleId: uuidToBytes(uuidv7()), nonce: crypto.getRandomValues(new Uint8Array(16)), keys: { signingKey: k.authorityKey } };
+      const built = vaultId === null ? await cancelDeleteAccount(request) : await cancelDeleteVault({ ...request, vaultId: uuidToBytes(vaultId) });
+      const answered = await answer(o, { built, capability: k.capability }, operation);
+      if (answered.ok) return;
+      if (await cancelled()) return;
+      if (!answered.retryable) throw new TrustError("OPERATION_REJECTED", `${operation} refused: ${answered.code}`);
+      last = answered.code;
+    } finally {
+      k.capability.forget();
+    }
+  }
+  throw new TrustError("OPERATION_REJECTED", `${operation} was answered ${last || "stale"} ${MAX_BUILDS} times in a row`);
+}
+
+/** §35.12 the account's scheduled deletion taken back with the Recovery Kit in force (login + kit). */
+export const cancelAccountDeletionWithKit = (o: KitRecoveryOptions): Promise<void> => cancelWithKit(o, null);
+
+/** §35.11 step 5 with the Recovery Kit in force; only while the account itself is ACTIVE (§35.12). */
+export const cancelVaultDeletionWithKit = (o: KitRecoveryOptions & { readonly vaultId: string }): Promise<void> => cancelWithKit(o, o.vaultId);

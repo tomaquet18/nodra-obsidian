@@ -31,7 +31,8 @@ import type { BlobOpener } from "./http-backend.js";
 //   1. **A key is never chosen by the crypto, only resolved.** Every seal and open names an
 //      `epoch_id` that came from a fact — the write epoch the server last told the client (§12.7),
 //      or `content_epoch_id` / `manifest_epoch_id` off a revision (§8, §13.1). There is no "current
-//      epoch" inside this module to fall out of date after a rotation.
+//      epoch" inside this module to fall out of date after a rotation. A seal is checked against
+//      the verified chain, though: the server's word alone never picks the epoch new data goes to.
 //   2. **An epoch the replica cannot open is a typed refusal, never a fallback.** §34's coverage
 //      rule is what makes a replica able to read old data; a client that quietly sealed under some
 //      other epoch would write content nobody can read. So `EPOCH_NOT_COVERED` travels up and the
@@ -47,6 +48,11 @@ export type VaultCryptoFailureCode =
   | "EPOCH_UNKNOWN"
   /** §34: the chain has this epoch, but this replica holds no envelope for it — it cannot read or write it. */
   | "EPOCH_NOT_COVERED"
+  /**
+   * §12.7: a seal under an epoch that is not the head of the verified chain. The server's own code for
+   * the same fact; the caller re-reads the write epoch, as it does after the server's EPOCH_STALE.
+   */
+  | "EPOCH_STALE"
   /** §32.3: the envelope did not unwrap under this recipient's key and label, or the commitment failed. */
   | "BROKEN_OR_WRONG_ENVELOPE"
   /** §9: a blob that did not authenticate, an epoch that does not match the manifest, or a wrong fingerprint. */
@@ -225,6 +231,16 @@ export function vaultCrypto(access: EpochAccess): BlobCrypto & BlobOpener {
 
     async encryptBlob(input): Promise<SealedBlob> {
       const epoch = await access.epochKey(input.epochId);
+      // §12.7: new data belongs to the current write epoch, and the verified chain says which one that
+      // is; the server only names it. An epoch newer than the chain has just been proved by
+      // `epochKey` (the chain only grows, §32.1), so anything but the head is an older one this replica
+      // may still hold an envelope for: the epoch before a revocation, or before a SWITCH_TO_PRIVATE.
+      // Sealing under it would let a malicious server keep the revoked device or the old operator key
+      // reading new content (§39.1, §39.2).
+      const head = access.chain()?.current.epoch_id;
+      if (head === undefined || idKey(head) !== idKey(uuidToBytes(input.epochId))) {
+        throw new VaultCryptoError("EPOCH_STALE", `epoch ${input.epochId} is not the head of this vault's verified chain`);
+      }
       const blobId = uuidToBytes(input.blobId);
       if (input.kind === "MANIFEST") {
         const ciphertext = await sealManifestBlob(epoch, blobId, bindingBytes("MANIFEST", input.binding), input.payload);

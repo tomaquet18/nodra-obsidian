@@ -70,7 +70,8 @@ function contentRef(blobId: string | null | undefined, epochId: string | null | 
 
 export function httpSyncBackend(o: HttpBackendOptions): SyncBackend {
   const v = o.vaultId;
-  const manifests = new Map<string, ManifestInput>(); // manifest blob id → §8 manifest (blobs are immutable)
+  // manifest blob id → §8 manifest, with the epoch and §31.3 binding it was opened (verified) under
+  const manifests = new Map<string, { readonly manifest: ManifestInput; readonly epochId: string; readonly binding: ManifestBinding }>();
   const byRevision = new Map<RevisionId, ManifestInput>(); // the same, reachable by the revision it belongs to
   const contents = new Map<RevisionId, ContentRef | null>(); // learned by this instance
 
@@ -144,12 +145,20 @@ export function httpSyncBackend(o: HttpBackendOptions): SyncBackend {
    * `binding` is the AAD of §31.3. It comes from the event or head that named the manifest — §13.1
    * carries `parent_revision_id` for exactly this reason — so a manifest replayed under another
    * revision does not open at all, and the "path" it claims never reaches the planner.
+   *
+   * The cache keeps that guarantee: a manifest is specific to its revision (§8) and a blob's epoch never
+   * changes (§10.1), so a blob already opened and named again under another binding or epoch is the
+   * same replay, refused without opening it again.
    */
   async function manifestOf(manifestBlobId: string, epochId: string, binding: ManifestBinding): Promise<ManifestInput> {
     const known = manifests.get(manifestBlobId);
     if (known !== undefined) {
-      byRevision.set(binding.revisionId, known);
-      return known;
+      const b = known.binding;
+      if (known.epochId !== epochId || b.objectId !== binding.objectId || b.revisionId !== binding.revisionId || b.parentRevisionId !== binding.parentRevisionId) {
+        throw new SyncBackendError("CORRUPTION_OR_MISBINDING");
+      }
+      byRevision.set(binding.revisionId, known.manifest);
+      return known.manifest;
     }
     const ciphertext = await getBlob(manifestBlobId);
     // A manifest that an event or head still names is never collected (§10.6, §13.3): its absence is
@@ -169,20 +178,31 @@ export function httpSyncBackend(o: HttpBackendOptions): SyncBackend {
     if ((manifest.objectId !== "" && manifest.objectId !== binding.objectId) || (manifest.revisionId !== "" && manifest.revisionId !== binding.revisionId)) {
       throw new SyncBackendError("CORRUPTION_OR_MISBINDING");
     }
-    manifests.set(manifestBlobId, manifest);
+    manifests.set(manifestBlobId, { manifest, epochId, binding });
     byRevision.set(binding.revisionId, manifest);
     return manifest;
   }
 
-  const pathOf = async (manifestBlobId: string, epochId: string, binding: ManifestBinding): Promise<string> =>
-    (await manifestOf(manifestBlobId, epochId, binding)).path;
+  /**
+   * The manifest of a revision whose `deleted` the server gave: it must be the manifest's own (§8 binds
+   * it), or a server could turn a live revision into a delete of the file, or the reverse. A Phase 0
+   * manifest that declares no identity (the dev codec, §22) declares no `deleted` either.
+   */
+  async function revisionManifest(manifestBlobId: string, epochId: string, binding: ManifestBinding, deleted: boolean): Promise<ManifestInput> {
+    const manifest = await manifestOf(manifestBlobId, epochId, binding);
+    if (manifest.revisionId !== "" && manifest.deleted !== deleted) throw new SyncBackendError("CORRUPTION_OR_MISBINDING");
+    return manifest;
+  }
+
+  const pathOf = async (manifestBlobId: string, epochId: string, binding: ManifestBinding, deleted: boolean): Promise<string> =>
+    (await revisionManifest(manifestBlobId, epochId, binding, deleted)).path;
 
   async function remoteEntry(objectId: ObjectId, h: P.Head): Promise<RemoteEntry> {
     const content = contentRef(h.contentBlobId, h.contentEpochId);
     contents.set(h.revisionId, content);
     let path = "";
     if (h.manifestBlobId !== null && h.manifestEpochId !== null) {
-      path = await pathOf(h.manifestBlobId, h.manifestEpochId, { objectId, revisionId: h.revisionId, parentRevisionId: h.parentRevisionId });
+      path = await pathOf(h.manifestBlobId, h.manifestEpochId, { objectId, revisionId: h.revisionId, parentRevisionId: h.parentRevisionId }, h.deleted);
     }
     // Only a deleted head loses its manifest to pruning (§8, §10.6); its path takes no part in equality.
     else if (!h.deleted) throw new SyncBackendError("BAD_RESPONSE");
@@ -200,7 +220,7 @@ export function httpSyncBackend(o: HttpBackendOptions): SyncBackend {
           objectId: e.objectId,
           revisionId: e.revisionId,
           parentRevisionId: e.parentRevisionId ?? null,
-          path: await pathOf(e.manifestBlobId, e.manifestEpochId, { objectId: e.objectId, revisionId: e.revisionId, parentRevisionId: e.parentRevisionId ?? null }),
+          path: await pathOf(e.manifestBlobId, e.manifestEpochId, { objectId: e.objectId, revisionId: e.revisionId, parentRevisionId: e.parentRevisionId ?? null }, e.deleted),
           deleted: e.deleted,
           createdSequence: e.createdSequence,
           mutationId: e.mutationId,
@@ -221,18 +241,19 @@ export function httpSyncBackend(o: HttpBackendOptions): SyncBackend {
   }
 
   /**
-   * §9 steps 1 and 2 for a content blob whose manifest this instance has. Without the manifest
-   * (a revision learned before this process started) there is nothing to compare against, and the
-   * AAD of §31.3 is still what stops the wrong blob opening at all.
+   * §9 steps 1 and 2 for a content blob, against the manifest of its revision. The content AAD of
+   * §31.3 names no revision, so another blob of the same vault and epoch opens fine: the manifest is
+   * the only thing that can refuse it, and readRevision never opens content without one.
    */
-  function expectedOf(revisionId: RevisionId, ref: ContentRef): { expectFingerprint?: string } {
-    const manifest = byRevision.get(revisionId);
-    if (manifest === undefined) return {};
+  function expectedOf(manifest: ManifestInput, ref: ContentRef): { expectFingerprint?: string } {
+    // Phase 0 only: a manifest that declares no identity (the dev codec's path-only form, §22) makes
+    // no claim about the blob. The real codec (§8 NCE) always declares a 16-byte identity, so a real
+    // manifest never takes this branch.
+    if (manifest.revisionId === "" && manifest.content === undefined) return {};
+    // A live ref for a revision whose manifest is a delete, or names no content, is vouched for by nothing.
     const content = manifest.deleted ? undefined : manifest.content;
-    // A Phase 0 manifest with no content section makes no claim about the blob; there is nothing to
-    // check. A real one (§8) always has it, and a mismatch is §9's refusal.
-    if (content === undefined) return {};
-    if (content.blobId !== ref.blobId || content.epochId !== ref.epochId) throw new SyncBackendError("CORRUPTION_OR_MISBINDING");
+    if (content === undefined || content.blobId !== ref.blobId || content.epochId !== ref.epochId) throw new SyncBackendError("CORRUPTION_OR_MISBINDING");
+    // An empty fingerprint only comes from the dev codec: the real one decodes a 32-byte hash (§8).
     return content.fingerprint === "" ? {} : { expectFingerprint: content.fingerprint };
   }
 
@@ -313,7 +334,7 @@ export function httpSyncBackend(o: HttpBackendOptions): SyncBackend {
       for (const x of r.revisions) {
         const binding = { objectId: x.objectId, revisionId: x.revisionId, parentRevisionId: x.parentRevisionId };
         // Opened under its old epoch, with its own binding (§31.3), like every manifest an event names.
-        const manifest = await manifestOf(x.manifestBlobId, x.manifestEpochId, binding);
+        const manifest = await revisionManifest(x.manifestBlobId, x.manifestEpochId, binding, x.deleted);
         revisions.push({
           revisionId: x.revisionId,
           objectId: x.objectId,
@@ -374,20 +395,31 @@ export function httpSyncBackend(o: HttpBackendOptions): SyncBackend {
       let ref = recorded === undefined ? contents.get(revisionId) : recorded;
       // Still unknown (a non-head revision of an old entry) or no content: unavailable, like pruned bytes.
       if (ref === undefined || ref === null) return { kind: "PRUNED" };
+      // §9 is not optional ("DEBE"), and only the revision's manifest can vouch for its blob. One this
+      // instance has not opened (a revision learned before a restart) is read again from the server,
+      // which opens its manifest under its own binding (§31.3); the ref it names now is the one to read.
+      // A revision the server no longer gives is unavailable, like pruned bytes: nothing is opened.
+      let reread = false;
+      if (!byRevision.has(revisionId)) {
+        const fresh = await currentRef(revisionId, sequence);
+        if (fresh === null || !byRevision.has(revisionId)) return { kind: "PRUNED" };
+        ref = fresh;
+        reread = true;
+      }
       let ciphertext = await getBlob(ref.blobId);
       if (ciphertext === null) {
         // §35.13 "Otras réplicas": BLOB_NOT_FOUND is not proof of pruning, and not CORRUPTION_OR_MISBINDING.
         // A re-encryption may have replaced the blob: read the revision again and try its current one, once.
-        const fresh = await currentRef(revisionId, sequence);
+        const fresh = reread ? null : await currentRef(revisionId, sequence);
         if (fresh === null) return { kind: "PRUNED" };
         ref = fresh;
         ciphertext = await getBlob(ref.blobId);
         if (ciphertext === null) return { kind: "PRUNED" };
       }
-      // §9 on download, whenever this instance opened the revision's manifest: the content blob's
-      // epoch must be the manifest's `content_epoch_id`, and its fingerprint must be recomputed with
-      // the dedup key of THAT epoch. Both checks refuse before any byte reaches the executor.
-      const open: OpenBlobInput = { epochId: ref.epochId, blobId: ref.blobId, kind: "CONTENT", ciphertext, ...expectedOf(revisionId, ref) };
+      // §9 on download: the content blob's epoch must be the manifest's `content_epoch_id`, and its
+      // fingerprint must be recomputed with the dedup key of THAT epoch. Both checks refuse before any
+      // byte reaches the executor.
+      const open: OpenBlobInput = { epochId: ref.epochId, blobId: ref.blobId, kind: "CONTENT", ciphertext, ...expectedOf(byRevision.get(revisionId)!, ref) };
       return { kind: "CONTENT", plaintext: await o.opener.open(open) };
     },
   };

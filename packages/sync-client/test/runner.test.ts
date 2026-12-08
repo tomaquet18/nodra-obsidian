@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Scenario } from "@nodra/sync-core/test-support/scenario";
 import { newServer, remoteCommit } from "@nodra/sync-core/test-support/server";
-import type { PrepareUploadInput } from "../src/ports.js";
+import type { BlobCrypto, PrepareUploadInput } from "../src/ports.js";
 import { runEntry, writeEntry } from "../src/executor.js";
 import { newMemory, tick } from "../src/runner.js";
 import { closeVaultStore, takeLeadership } from "../src/store.js";
+import { VaultCryptoError } from "../src/vault-crypto.js";
 import { devBlobCrypto, memBackend } from "./support/backend.js";
 import { guardForeignAwaits } from "./guard.js";
 import { QUIET, runToRest, startRun } from "./sim/e2e.js";
@@ -143,6 +144,34 @@ describe("bug (Q75): a move into a folder named like the file itself", () => {
   });
 });
 
+describe("bug (2026-12-08): a file the host cannot identify was imported again on every tick", () => {
+  // Obsidian does not index dot paths, so its identityOf(".nodra/vault-settings.json") is null while the
+  // file is on disk. Without an identity the import was never attributed on the next tick: the file stayed
+  // untracked, got a fresh `import-` id each time and tick() reported work forever (232k observations in a
+  // real vault, never reaching the upload). The disk side already falls back to `path:<path>`.
+  it("the file is imported once, the observations stop growing and tick() comes to rest", async () => {
+    const r = await rig();
+    await r.disk.fs.mkdir(".nodra");
+    await r.disk.fs.write(".nodra/vault-settings.json", utf8("{}"));
+    const identityOf = r.shell.fs.identityOf.bind(r.shell.fs);
+    const shell = { ...r.shell, fs: { ...r.shell.fs, identityOf: (p: string) => (p.startsWith(".nodra/") ? null : identityOf(p)) } };
+    const server = newServer({ pendingBudgetBytes: 20000, maxBlobBytes: 5000, uploadWindow: 40 });
+    const net = memBackend(server, "replica-1", devBlobCrypto(), () => 0.99, async () => new Set(), () => {
+      throw new Error("no crash here");
+    });
+    const client = { shell, backend: net.backend, blobs: devBlobCrypto(), now: () => 0, pendingBudgetBytes: 20000, memory: newMemory() };
+    let busy = true;
+    let ticks = 0;
+    while (busy && ticks < 50) {
+      busy = await tick(client);
+      ticks++;
+    }
+    expect(busy).toBe(false);
+    const imports = [...client.shell.state.observations.keys()].filter((id) => id.startsWith("import-"));
+    expect(imports).toHaveLength(1);
+  });
+});
+
 describe("bug (Q121): a client without `log` never replayed the open journal entry", () => {
   // `c.log?.({ kind: `replay:${await replayOpenEntry(...)}` })` skips its argument when there is no log,
   // so tick() reported work forever without touching the entry: a microtask-only livelock that froze the
@@ -164,5 +193,78 @@ describe("bug (Q121): a client without `log` never replayed the open journal ent
     await tick({ shell: r.shell, backend: net.backend, blobs: devBlobCrypto(), now: () => 0, pendingBudgetBytes: 20000, memory: newMemory() });
     expect(r.shell.state.journal).toBeNull();
     expect(r.shell.state.facts.synced.get("o1")?.revisionId).toBe("r2");
+  });
+});
+
+describe("§12.7: the runner never gets new data sealed under an epoch older than the verified chain's head", () => {
+  /**
+   * The model's blob crypto, behind the real VaultCrypto's §12.7 check: `head()` is the head of the
+   * replica's verified chain. Every seal that went through is recorded with its epoch.
+   */
+  const chainChecked = (blobs: BlobCrypto, head: () => string) => {
+    const sealedUnder: string[] = [];
+    const checked: BlobCrypto = {
+      ...blobs,
+      async encryptBlob(input) {
+        if (input.epochId !== head()) throw new VaultCryptoError("EPOCH_STALE", `epoch ${input.epochId} is not the head`);
+        sealedUnder.push(input.epochId);
+        return blobs.encryptBlob(input);
+      },
+    };
+    return { checked, sealedUnder };
+  };
+
+  /** One local edit to upload, over a server whose write epoch is `e1`. */
+  async function edited() {
+    const r = await tabsRig();
+    r.disk.userWrite("a.md", "one");
+    const store = await r.open();
+    const plain = await r.client(store, await takeLeadership(store));
+    for (let i = 0; i < 200 && (await tick(plain)); i++) r.server.now++;
+    r.disk.files.get("a.md")!.content = "two";
+    return { r, store, plain };
+  }
+
+  it("a server that keeps naming the pre-revocation epoch gets nothing sealed under it, prepared or committed", async () => {
+    const { r, store, plain } = await edited();
+    // The chain this replica verified already has e2 (a revocation rotated it); the server says e1 still.
+    const { checked, sealedUnder } = chainChecked(plain.blobs, () => "e2");
+    const c = { ...plain, blobs: checked };
+    const prepares: string[] = [];
+    const backend = c.backend as { prepareUpload: typeof c.backend.prepareUpload };
+    const original = backend.prepareUpload.bind(backend);
+    backend.prepareUpload = async (input) => (prepares.push(input.epochId), original(input));
+    const errors: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      await tick(c).catch((e: unknown) => errors.push((e as VaultCryptoError).code));
+      r.server.now++;
+    }
+    expect(sealedUnder).toEqual([]);
+    expect(prepares).toEqual([]);
+    expect([...r.server.heads.values()].map((h) => h.content)).toEqual(["one"]);
+    // The refusal is not silent: each attempt re-read the write epoch, found it unchanged, and failed the tick.
+    expect(errors.length).toBeGreaterThan(0);
+    expect(new Set(errors)).toEqual(new Set(["EPOCH_STALE"]));
+    expect(c.shell.state.facts.outbox).toHaveLength(1);
+    closeVaultStore(store);
+  });
+
+  it("a rotation the facts have not caught up with: the refusal re-reads the write epoch and the edit goes up under the new one", async () => {
+    const { r, store, plain } = await edited();
+    // The server rotated (e2) without this replica having listed the EPOCH_ROTATED yet; its chain has e2.
+    r.server.epochs = 2;
+    r.server.epoch = "e2";
+    const { checked, sealedUnder } = chainChecked(plain.blobs, () => "e2");
+    const c = { ...plain, blobs: checked };
+    let rest = false;
+    for (let i = 0; i < 200 && !rest; i++) {
+      rest = !(await tick(c));
+      r.server.now++;
+    }
+    expect(rest).toBe(true);
+    expect([...r.server.heads.values()].map((h) => h.content)).toEqual(["two"]);
+    expect(new Set(sealedUnder)).toEqual(new Set(["e2"]));
+    expect(c.shell.state.facts.epochId).toBe("e2");
+    closeVaultStore(store);
   });
 });

@@ -306,8 +306,9 @@ export async function observeDisk(c: Client): Promise<boolean> {
     const recordedPhysical = prev?.kind === "PRESENT" ? prev.physicalPath : path;
     local.set(objectId, { kind: "PRESENT", path: logicalPath, physicalPath: path, recordedPhysicalPath: recordedPhysical, localCompareHash: hashOf.get(path)! });
     observations.set(objectId, { kind: "PRESENT", logicalPath, physicalPath: path, hash: hashOf.get(path)! });
-    const identity = shell.fs.identityOf(path);
-    if (identity !== null) shell.identities.set(objectId, identity);
+    // Same identity as the disk side (observeDisk): the host's, or `path:<path>` when it has none (Obsidian
+    // does not index dot paths such as .nodra/): without it the file is never attributed again.
+    shell.identities.set(objectId, shell.fs.identityOf(path) ?? `path:${path}`);
   }
   for (const objectId of a.absent) {
     const prev = s.observations.get(objectId);
@@ -421,8 +422,9 @@ async function importUntracked(c: Client, untracked: readonly PhysicalPath[]): P
     const id = adopted ?? shell.newId("import-");
     const logicalPath = adopted !== null ? heads.get(adopted)!.path : (canonical as { path: string }).path;
     observations.set(id, { kind: "PRESENT", logicalPath, physicalPath: p, hash });
-    const identity = shell.fs.identityOf(p);
-    if (identity !== null) shell.identities.set(id, identity);
+    // As in observeDisk: an import the host cannot identify keeps `path:<path>`, so the next tick
+    // attributes it instead of importing it again (bug 2026-12-08: 232k imports of .nodra/vault-settings.json).
+    shell.identities.set(id, shell.fs.identityOf(p) ?? `path:${p}`);
     c.log?.({ kind: adopted !== null ? "adopt" : "import", objectId: id, detail: p });
     changed = true;
   }
@@ -715,6 +717,19 @@ async function learnWriteEpoch(c: Client): Promise<void> {
   if (state !== null) await setFacts(c, setWriteEpoch(c.shell.state.facts, state.epochId));
 }
 
+/**
+ * §12.7 on this side of the wire: VaultCrypto refused to seal under the write epoch because it is not
+ * the head of the verified chain (`EPOCH_STALE`, vault-crypto.ts). Like the server's EPOCH_STALE, the
+ * write epoch is read again. If it moved (a rotation the facts had not caught up with), the next step
+ * seals under it; if the server still names the same one, the refusal stands and ends the tick: a server
+ * that keeps naming an older epoch gets nothing sealed under it, ever.
+ */
+async function sealRefused(c: Client, error: unknown, epochId: string): Promise<void> {
+  if ((error as { code?: unknown } | null)?.code !== "EPOCH_STALE") throw error;
+  await learnWriteEpoch(c);
+  if (c.shell.state.facts.epochId === epochId) throw error;
+}
+
 async function runOutboxStep(c: Client, step: OutboxStep): Promise<void> {
   const f = () => c.shell.state.facts;
   const attemptOf = (mutationId: string) => f().attempts.find((a) => a.mutationId === mutationId)!;
@@ -735,7 +750,13 @@ async function runOutboxStep(c: Client, step: OutboxStep): Promise<void> {
       return;
     }
     case "encrypt": {
-      const attempt = await buildAttempt(c, step.mutationId);
+      const epochId = f().epochId;
+      let attempt: UploadAttempt;
+      try {
+        attempt = await buildAttempt(c, step.mutationId);
+      } catch (e) {
+        return sealRefused(c, e, epochId);
+      }
       await setFacts(c, recordAttempt(f(), attempt)); // write-ahead: committed before any request
       return;
     }

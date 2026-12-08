@@ -505,6 +505,7 @@ export async function tick(c: Client): Promise<boolean> {
     const actions = plan(input);
     const first = actions[0];
     if (first?.kind === "upload") await enqueue(c, input, actions.filter((a): a is Extract<Action, { kind: "upload" }> => a.kind === "upload"));
+    else if (first?.kind === "forgetUnconfirmedCreate") await forgetAll(c, actions);
     else if (first) await execute(c, input, first);
     else if (step) await runOutboxStep(c, step);
     else busy = false;
@@ -880,6 +881,18 @@ async function download(c: Client, objectId: ObjectId, revisionId: RevisionId): 
     await commit(c.shell, { ...c.shell.state, hashes: new Map(c.shell.state.hashes).set(revisionId, hash) });
   }
   return r.plaintext;
+}
+
+/**
+ * Every forgetUnconfirmedCreate of a plan in one commit. Each only drops the observation of an object the
+ * server never confirmed, so they are independent; one per tick left a 0.7.0 vault (~232k junk imports)
+ * weeks away from its first upload (bug 2026-12-08), each tick rewriting the whole state.
+ */
+async function forgetAll(c: Client, actions: readonly Action[]): Promise<void> {
+  const s = c.shell.state;
+  const observations = new Map(s.observations);
+  for (const a of actions) if (a.kind === "forgetUnconfirmedCreate") observations.delete(a.objectId);
+  await commit(c.shell, { ...s, observations });
 }
 
 async function execute(c: Client, input: PlanInput, a: Exclude<Action, { kind: "upload" }>): Promise<void> {

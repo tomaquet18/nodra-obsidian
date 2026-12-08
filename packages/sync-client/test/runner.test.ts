@@ -172,6 +172,28 @@ describe("bug (2026-12-08): a file the host cannot identify was imported again o
   });
 });
 
+describe("bug (2026-12-08): unconfirmed creates were forgotten one per tick, ahead of every upload", () => {
+  // A 0.7.0 vault left ~232k ABSENT `import-` observations; 0.7.1 planned forgetUnconfirmedCreate (rank 1)
+  // for each, ahead of the uploads (rank 3), and tick() ran one action per tick: ~15 days before the
+  // first upload. All the forgets a plan holds now go in one commit.
+  it("one tick forgets them all, and the next uploads the real file", async () => {
+    const junk = Array.from({ length: 500 }, (_, i) => `import-old-${i}`);
+    const r = await rig((s) => ({ ...s, observations: new Map([...s.observations, ...junk.map((id) => [id, { kind: "ABSENT" as const, logicalPath: ".nodra/vault-settings.json" }] as const)]) }));
+    await r.disk.fs.write("note.md", utf8("hello"));
+    const server = newServer({ pendingBudgetBytes: 20000, maxBlobBytes: 5000, uploadWindow: 40 });
+    const net = memBackend(server, "replica-1", devBlobCrypto(), () => 0.99, async () => new Set(), () => {
+      throw new Error("no crash here");
+    });
+    const client = { shell: r.shell, backend: net.backend, blobs: devBlobCrypto(), now: () => 0, pendingBudgetBytes: 20000, memory: newMemory() };
+    for (let i = 0; i < 4; i++) await tick(client);
+    expect(junk.filter((id) => client.shell.state.observations.has(id))).toEqual([]);
+    let busy = true;
+    for (let i = 0; i < 60 && busy; i++) busy = await tick(client);
+    expect(busy).toBe(false);
+    expect([...server.heads.values()].map((h) => h.path)).toEqual(["note.md"]);
+  });
+});
+
 describe("bug (Q121): a client without `log` never replayed the open journal entry", () => {
   // `c.log?.({ kind: `replay:${await replayOpenEntry(...)}` })` skips its argument when there is no log,
   // so tick() reported work forever without touching the entry: a microtask-only livelock that froze the

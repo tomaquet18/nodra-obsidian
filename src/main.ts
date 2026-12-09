@@ -821,18 +821,18 @@ export default class NodraPlugin extends Plugin {
     if (this.busy !== null) return;
     this.busy = "reset";
     this.changed();
-    let failed: unknown = null;
+    let failed: string | null = null;
     try {
       await this.controller?.stop();
       this.controller = null;
       await resetPluginVaultData({ installationId, vaultId });
     } catch (e) {
-      failed = e;
+      failed = String(e);
     } finally {
       this.busy = null;
       this.changed();
     }
-    new Notice(failed === null ? "Nodra: the local sync data was reset. Syncing this vault again." : `Nodra: Could not reset the local sync data: ${String(failed)}`);
+    new Notice(failed === null ? "Nodra: the local sync data was reset. Syncing this vault again." : `Nodra: Could not reset the local sync data: ${failed}`);
     await this.restart();
   }
 

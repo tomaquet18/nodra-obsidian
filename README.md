@@ -69,6 +69,18 @@ The plugin is open source under the MIT license: [github.com/tomaquet18/nodra-ob
 
 Guides, troubleshooting and recovery: [nodranotes.com/docs](https://nodranotes.com/docs). Bugs and questions: [GitHub issues](https://github.com/tomaquet18/nodra-obsidian/issues).
 
+## Nodra compared
+
+| | Nodra | Syncstone | Obsidian Sync |
+|---|---|---|---|
+| Edit your vault in any browser | Yes | Yes | No |
+| Free plan | Yes, forever (500 MB) | 14-day trial | No |
+| End-to-end encryption | Private mode, every plan | Always on | Optional (on by default) |
+| Work and commercial use | Allowed on every plan | Not allowed (private use only) | Allowed |
+| iPhone and Android | Not yet | Through the Obsidian app and its web app | Yes |
+
+Last checked: 2026-12-09. Full comparison: https://nodranotes.com/compare/obsidian-sync-options
+
 ## About this repository
 
 This repository is generated from Nodra's private monorepo by an export script, and is not developed

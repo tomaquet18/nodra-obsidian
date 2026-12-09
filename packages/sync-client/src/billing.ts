@@ -6,7 +6,7 @@ import { TrustError, trustedCapability, trustedIdentity } from "./trust.js";
 
 // ADR-025 / §22 `BillingBackend` from a client: the plan and its subscription (login only), and the four
 // operations that need this trusted device's TRUSTED_SECURITY capability (§11.3): checkout, change of
-// plan, the customer portal and "keep my subscription". No payment data goes through here: checkout and
+// plan, the customer portal, "keep my subscription" and "withdraw from contract". No payment data goes through here: checkout and
 // the portal are Stripe's hosted pages, opened top level.
 //
 // A protocol answer (ok: false with a billing code) is returned as it is; a gateway refusal or a body
@@ -18,6 +18,8 @@ export interface BillingClient {
   changePlan(plan: P.BillingPlanRequest["plan"], interval: P.BillingPlanRequest["interval"]): Promise<P.BillingStateResponse>;
   portal(): Promise<P.PortalResponse>;
   keep(): Promise<P.KeepResponse>;
+  /** S3: Withdraw from contract (within 14 days of the subscription's start). */
+  withdraw(): Promise<P.WithdrawResponse>;
 }
 
 /** The refusals a fresh proof of possession can fix (§11.3), as in http-backend.ts. */
@@ -55,6 +57,7 @@ export function httpBilling(o: {
     changePlan: (plan, interval) => send("POST", P.billingRoutes.changePlan, P.BillingStateResponse, { plan, interval }),
     portal: () => send("POST", P.billingRoutes.portal, P.PortalResponse, {}),
     keep: () => send("POST", P.billingRoutes.keep, P.KeepResponse, {}),
+    withdraw: () => send("POST", P.billingRoutes.withdraw, P.WithdrawResponse, {}),
   };
 }
 

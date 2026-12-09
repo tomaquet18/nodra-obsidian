@@ -52,7 +52,9 @@ needs you (storage full, signed out, the vault's access revoked…), the panel s
 words and offers the one action that fixes it. Its account section shows your email and whether the
 account is Managed or Private, and has **Manage devices** (list and revoke), **Create vault** (for another
 Obsidian vault), **Can't unlock your account?** (recovery, Managed accounts) and **Sign out**. Signing out
-stops sync; signing in again resumes it without connecting again.
+stops sync; signing in again resumes it without connecting again. If sync stays stuck, **Reset local sync data**
+(after a confirmation) deletes this device's local sync data for the vault and rebuilds it from your notes and
+from Nodra; your notes are not touched and the device stays connected.
 
 The commands (**Nodra: Open panel**, **Nodra: Sync now**, **Nodra: Pause or resume sync**, **Nodra: Manage
 devices**, **Nodra: Create a new vault**, **Nodra: Recover the account**, **Nodra: Sign out**…) are shortcuts for

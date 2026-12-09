@@ -23,6 +23,7 @@ const m = vi.hoisted(() => ({
   pluginAuth: vi.fn(),
   pluginLocalState: vi.fn(),
   disconnectPlugin: vi.fn(),
+  resetPluginVaultData: vi.fn(),
 }));
 vi.mock("../src/controller.js", () => ({
   trustedPlugin: m.trustedPlugin,
@@ -36,6 +37,7 @@ vi.mock("../src/controller.js", () => ({
   revokeFromPlugin: m.revokeFromPlugin,
   pluginLocalState: m.pluginLocalState,
   disconnectPlugin: m.disconnectPlugin,
+  resetPluginVaultData: m.resetPluginVaultData,
   otherAccountOf: (e: unknown) => (e instanceof InstallationOtherAccountError ? e.other : null),
 }));
 vi.mock("../src/login.js", async (original) => ({ ...(await original<typeof import("../src/login.js")>()), pluginAuth: m.pluginAuth }));
@@ -606,3 +608,62 @@ describe("another sync tool on this vault folder (§20.2, NOTES question 416)", 
 function button_open() {
   (plugins.at(-1) as unknown as { ribbon: { el: HTMLElement }[] }).ribbon[0]!.el.click();
 }
+
+describe("Reset local sync data (bug 2026-12-08: a same-account vault had no way to rebuild its local sync data)", () => {
+  const SYNCING = { replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1", remember: true } };
+
+  it("asks first, Cancel removes nothing; confirming stops sync, deletes only this vault's local data and syncs again", async () => {
+    m.trustedPlugin.mockResolvedValue(SYNCING);
+    m.pluginLocalState.mockResolvedValue({ vaultIds: ["v1"], unsynced: 3 });
+    const order: string[] = [];
+    const { c, emit } = controller();
+    c.stop.mockImplementation(async () => void order.push("stop"));
+    m.resetPluginVaultData.mockImplementation(async () => void order.push("reset"));
+    await load(auth(true), app, { vaultId: "v1" });
+    button_open();
+    await until(() => m.startSync.mock.calls.length === 1, "sync started");
+    emit({ kind: "idle" });
+    await until(() => hasButton("Reset local sync data"), "the reset button");
+
+    const modals = Modal.opened.length;
+    button("Reset local sync data").click();
+    await until(() => Modal.opened.length === modals + 1, "the confirmation");
+    const confirm = Modal.opened.at(-1)!;
+    expect(confirm.title).toBe("Reset local sync data?");
+    expect(confirm.contentEl.textContent).toContain("Your notes in this Obsidian vault are not touched, and this device stays connected.");
+    expect(confirm.contentEl.textContent).toContain("3 changes made here were not uploaded yet.");
+    [...confirm.contentEl.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!.click();
+    expect(m.resetPluginVaultData).not.toHaveBeenCalled();
+    expect(c.stop).not.toHaveBeenCalled();
+
+    button("Reset local sync data").click();
+    await until(() => Modal.opened.length === modals + 2, "the confirmation again");
+    [...Modal.opened.at(-1)!.contentEl.querySelectorAll("button")].find((b) => b.textContent === "Reset")!.click();
+    await until(() => m.startSync.mock.calls.length === 2, "sync started again");
+    expect(m.resetPluginVaultData).toHaveBeenCalledTimes(1);
+    expect(m.resetPluginVaultData.mock.calls[0]![0]).toMatchObject({ installationId: "installation-1", vaultId: "v1" });
+    expect(order.slice(0, 2)).toEqual(["stop", "reset"]);
+    expect(m.disconnectPlugin).not.toHaveBeenCalled();
+    expect(plugins.at(-1)!.settings.vaultId).toBe("v1");
+    expect(Notice.shown.some((n) => n.includes("local sync data was reset"))).toBe(true);
+  });
+
+  it("a failed reset says so, and sync starts again", async () => {
+    m.trustedPlugin.mockResolvedValue(SYNCING);
+    m.pluginLocalState.mockResolvedValue({ vaultIds: ["v1"], unsynced: 0 });
+    m.resetPluginVaultData.mockRejectedValue(new Error("blocked"));
+    const { emit } = controller();
+    await load(auth(true), app, { vaultId: "v1" });
+    button_open();
+    await until(() => m.startSync.mock.calls.length === 1, "sync started");
+    emit({ kind: "idle" });
+    await until(() => hasButton("Reset local sync data"), "the reset button");
+    const modals = Modal.opened.length;
+    button("Reset local sync data").click();
+    await until(() => Modal.opened.length === modals + 1, "the confirmation");
+    expect(Modal.opened.at(-1)!.contentEl.textContent).not.toContain("not uploaded yet");
+    [...Modal.opened.at(-1)!.contentEl.querySelectorAll("button")].find((b) => b.textContent === "Reset")!.click();
+    await until(() => Notice.shown.some((n) => n.includes("Could not reset the local sync data: Error: blocked")), "the failure");
+    await until(() => m.startSync.mock.calls.length === 2, "sync started again");
+  });
+});

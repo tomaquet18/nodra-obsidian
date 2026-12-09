@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type SyncToolFacts, detectOtherSyncTools } from "../src/other-sync.js";
-import { type PanelFacts, type PanelState, type PluginPhase, OTHER_SYNC_MANUAL_STEPS, disconnectConfirmation, otherSyncConfirmation, panelState, relativeTime, statusBarText, statusBarTitle } from "../src/panel.js";
+import { type PanelFacts, type PanelState, type PluginPhase, OTHER_SYNC_MANUAL_STEPS, disconnectConfirmation,
+  resetConfirmation, otherSyncConfirmation, panelState, relativeTime, statusBarText, statusBarTitle } from "../src/panel.js";
 
 // The Nodra panel's decisions, pure: which screen the panel shows for the plugin's facts, and the one
 // action that fixes a stopped or held sync. The view (panel-view.ts) only renders what this returns.
@@ -86,6 +87,7 @@ describe("connected", () => {
       sync: "synced",
       lastSynced: "5 minutes ago",
       note: null,
+      resetting: false,
     });
   });
   it("syncing", () => {
@@ -269,5 +271,17 @@ describe("another sync tool on this vault folder (§20.2, NOTES question 416)", 
       action: "It is not synced another way",
     });
     expect(otherSyncConfirmation(signals({ basePath: "/Users/ana/Dropbox/Notes", dropboxMarker: true })).text[0]).toMatch(/^Confirm only if Dropbox does not sync/);
+  });
+});
+
+describe("resetConfirmation (Reset local sync data, same account)", () => {
+  it("what goes, what stays, and the unsynced changes when there are any", () => {
+    const none = resetConfirmation({ unsynced: 0 });
+    expect(none.title).toBe("Reset local sync data?");
+    expect(none.action).toBe("Reset");
+    expect(none.text.join(" ")).toContain("Your notes in this Obsidian vault are not touched, and this device stays connected.");
+    expect(none.text.join(" ")).not.toContain("not uploaded yet");
+    expect(resetConfirmation({ unsynced: 1 }).text.join(" ")).toContain("1 change made here was not uploaded yet. It stays in your notes; where a note differs from the one in Nodra, you get both versions (a conflict copy).");
+    expect(resetConfirmation({ unsynced: 2 }).text.join(" ")).toContain("2 changes made here were not uploaded yet. They stay in your notes;");
   });
 });

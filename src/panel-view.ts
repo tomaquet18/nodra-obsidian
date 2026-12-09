@@ -29,6 +29,8 @@ export interface PanelActions {
   recover(): void;
   /** "Disconnect this vault" (NOTES question 413): asks for confirmation first, then disconnects. */
   disconnect(): void;
+  /** "Reset local sync data" (same account): asks for confirmation first, then rebuilds this vault's local sync data. */
+  reset(): void;
   /** §20.2: the explicit confirmation that no other tool syncs this folder; asks first (NOTES question 416). */
   confirmNoOtherSync(): void;
   /** NOTES question 128: turns off the core Sync plugin for this vault, only on this click. */
@@ -136,6 +138,14 @@ export class NodraPanelView extends ItemView {
         new Setting(el)
           .addButton((b) => b.setButtonText("Sync now").setCta().onClick(() => a.syncNow()))
           .addButton((b) => b.setButtonText(paused ? "Resume" : "Pause").onClick(() => (paused ? a.resume() : a.pause())));
+        new Setting(el).addButton((b) =>
+          b
+            .setButtonText(s.resetting ? "Resetting…" : "Reset local sync data")
+            .setDisabled(s.resetting)
+            .onClick(() => {
+              if (!s.resetting) a.reset();
+            }),
+        );
         return this.account(el, s.email, s.protection, true);
       }
       case "other-account": {

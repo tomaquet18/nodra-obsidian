@@ -31,7 +31,8 @@ describe("httpBilling", () => {
       { status: 200, body: { ok: true, billing: BILLING } },
       { status: 200, body: { ok: true, transactionId: "txn_1", checkoutUrl: "https://nodranotes.com/checkout?_ptxn=txn_1", currency: "EUR", amount: "58.99" } },
     ]);
-    expect(await c.state()).toEqual({ ok: true, billing: BILLING });
+    // A server from before S3 sends no withdrawableUntil: read as null.
+    expect(await c.state()).toEqual({ ok: true, billing: { ...BILLING, withdrawableUntil: null } });
     expect(await c.checkout("PRO", "YEAR")).toMatchObject({ ok: true, transactionId: "txn_1" });
     expect(sent.map((s) => [s.method, s.path, s.headers["nodra-write-capability"] ?? null, s.body ?? null])).toEqual([
       ["GET", billingRoutes.state, null, null],
@@ -51,6 +52,19 @@ describe("httpBilling", () => {
     expect(await c.keep()).toEqual({ ok: true });
     await expect(c.keep()).rejects.toMatchObject({ code: "SCOPE_REQUIRED", status: 403 });
     expect(refusals()).toBe(2);
+  });
+
+  it("S3: withdraw is a POST with the capability and no body to speak of; its billing code comes back", async () => {
+    const { c, sent } = client([
+      { status: 200, body: { ok: true } },
+      { status: 200, body: { ok: false, code: "WITHDRAWAL_PERIOD_OVER" } },
+    ]);
+    expect(await c.withdraw()).toEqual({ ok: true });
+    expect(await c.withdraw()).toEqual({ ok: false, code: "WITHDRAWAL_PERIOD_OVER" });
+    expect(sent.map((s) => [s.method, s.path, s.headers["nodra-write-capability"] ?? null, s.body])).toEqual([
+      ["POST", billingRoutes.withdraw, "token", {}],
+      ["POST", billingRoutes.withdraw, "token", {}],
+    ]);
   });
 
   it("a body that is not the protocol's throws BAD_RESPONSE", async () => {

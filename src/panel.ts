@@ -68,7 +68,7 @@ export interface PanelFacts {
   /** §3.6, from the verified root chain; null until known. */
   readonly protection: Protection | null;
   /** A panel action in flight. */
-  readonly busy: "browser" | "connect" | "disconnect" | null;
+  readonly busy: "browser" | "connect" | "disconnect" | "reset" | null;
   /** Why the last panel action failed, in plain language; null when it did not. */
   readonly problem: string | null;
   /** `navigator.onLine`. */
@@ -106,7 +106,7 @@ export type PanelState =
       readonly obsidianSync: boolean;
       readonly problem: string | null;
     }
-  | { readonly kind: "connected"; readonly email: string; readonly protection: Protection | null; readonly sync: SyncWord; readonly lastSynced: string | null; readonly note: string | null }
+  | { readonly kind: "connected"; readonly email: string; readonly protection: Protection | null; readonly sync: SyncWord; readonly lastSynced: string | null; readonly note: string | null; readonly resetting: boolean }
   | { readonly kind: "attention"; readonly email: string | null; readonly protection: Protection | null; readonly title: string; readonly explanation: string; readonly action: PanelAction | null };
 
 const SIGN_IN_AGAIN: PanelAction = { id: "sign-in-again", label: "Sign in again" };
@@ -201,6 +201,7 @@ export function panelState(f: PanelFacts): PanelState {
       sync,
       lastSynced: f.lastSyncedAt === null ? null : relativeTime(f.lastSyncedAt, f.now),
       note,
+      resetting: f.busy === "reset",
     });
     if (s.kind === "paused") return connected("paused");
     if (!f.online || s.code === "UNREACHABLE") return connected("offline");
@@ -272,6 +273,22 @@ export function disconnectConfirmation(o: { readonly otherEmail: string | null; 
     `Then you can connect this vault to ${o.email}: its notes are uploaded to that account. ${o.otherEmail ?? "The earlier account"} still lists this device until you revoke it there.`,
   ];
   return { title: "Disconnect this vault?", text, action: "Disconnect" };
+}
+
+/**
+ * The confirmation before "Reset local sync data" (same account): what goes (this vault's local sync
+ * data), what stays (the notes, the connection), and what a rebuild without a base means for changes not
+ * uploaded yet: no base, so a note that differs from the server keeps both versions (a conflict copy).
+ */
+export function resetConfirmation(o: { readonly unsynced: number }): { readonly title: string; readonly text: readonly string[]; readonly action: string } {
+  const text = [
+    "This deletes this device's local sync data for this vault and rebuilds it from your notes and from Nodra. Your notes in this Obsidian vault are not touched, and this device stays connected.",
+    ...(o.unsynced === 0
+      ? []
+      : [`${o.unsynced} change${o.unsynced === 1 ? " made here was" : "s made here were"} not uploaded yet. ${o.unsynced === 1 ? "It stays" : "They stay"} in your notes; where a note differs from the one in Nodra, you get both versions (a conflict copy).`]),
+    "Use it when sync stays stuck. A note deleted here but not synced yet comes back from Nodra.",
+  ];
+  return { title: "Reset local sync data?", text, action: "Reset" };
 }
 
 const BAR: Record<SyncWord, string> = { synced: "synced", syncing: "syncing", paused: "paused", offline: "offline" };

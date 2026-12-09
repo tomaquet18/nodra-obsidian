@@ -29,6 +29,7 @@ import {
   recoverManagedAccountWithRelogin,
   revokeDevice,
   settleSecurityBundle,
+  deleteVaultStore,
   startSyncClient,
   trustedIdentity,
   trustedReplica,
@@ -253,6 +254,13 @@ export const pluginLocalState = (c: LocalPlugin): Promise<LocalSyncState> => loc
  * stay. Sync must be stopped first. The host then forgets the chosen Nodra vault.
  */
 export const disconnectPlugin = (c: LocalPlugin): Promise<void> => disconnectInstallation(localOf(c));
+
+/**
+ * "Reset local sync data" (bug 2026-12-08), after the user confirmed: only this vault's database goes (S,
+ * R, observations, outbox, intents); the connection (keys, pins) and the notes on disk stay, so the next
+ * sync observes the files and rebuilds it from them and the server. Sync must be stopped first.
+ */
+export const resetPluginVaultData = (c: LocalPlugin): Promise<void> => deleteVaultStore({ ...idbOf(c), installNs: pluginInstallNs(c.installationId), vaultId: c.vaultId });
 
 /**
  * §35.7 "Modo Managed" from this plugin, trusted or not: the login alone, with a primary authentication

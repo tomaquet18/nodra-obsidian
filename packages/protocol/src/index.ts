@@ -745,7 +745,7 @@ export const AcknowledgeResponse = z.object({ ok: z.literal(true) });
 // {account_id, …} to the billing Worker over a service binding. No payment data ever travels here.
 
 /**
- * `state` is login only (§11.3) and reads the database cache, never Paddle. The four POSTs need a live
+ * `state` is login only (§11.3) and reads the database cache, never Paddle. The POSTs need a live
  * Write Capability Token with TRUSTED_SECURITY or ACCOUNT_SECURITY (RECOVERY_CONTROL → SCOPE_REQUIRED).
  */
 export const billingRoutes = {
@@ -759,6 +759,11 @@ export const billingRoutes = {
   portal: "/v1/billing/portal",
   /** POST, no body → KeepResponse: undoes a scheduled cancellation (a RESUME with origin USER, §35.12). */
   keep: "/v1/billing/keep",
+  /**
+   * POST, no body → WithdrawResponse: withdraws from the contract (Directive 2011/83 art. 11a) within 14 days
+   * of the subscription's start; it ends at once and is refunded in full.
+   */
+  withdraw: "/v1/billing/withdraw",
 } as const;
 
 export const PaidPlan = z.enum(["PRO", "MAX"]);
@@ -782,6 +787,8 @@ export const BillingErrorCode = z.enum([
   "BILLING_UNAVAILABLE",
   "BILLING_REFUSED",
   "RATE_LIMITED",
+  /** Withdrawal: the 14 days from the start of the subscription are over. */
+  "WITHDRAWAL_PERIOD_OVER",
 ]);
 export type BillingErrorCode = z.infer<typeof BillingErrorCode>;
 const BillingFailure = z.object({ ok: z.literal(false), code: BillingErrorCode });
@@ -799,6 +806,8 @@ export const BillingState = z.object({
   cancelAt: z.string().nullable(),
   pastDue: z.boolean(),
   retentionGraceUntil: z.string().nullable(),
+  /** Until when the consumer may withdraw from the granting subscription; null: not (any more). Absent from older servers. */
+  withdrawableUntil: z.string().nullable().default(null),
   limits: z.object({ quotaBytes: Uint, maxBlobBytes: Uint, maxVaults: Uint.nullable(), maxPlugins: Uint.nullable(), historyRetentionDays: Uint }),
   usage: z.object({ bytes: Uint, vaults: Uint }),
 });
@@ -820,3 +829,6 @@ export type PortalResponse = z.infer<typeof PortalResponse>;
 
 export const KeepResponse = z.discriminatedUnion("ok", [z.object({ ok: z.literal(true) }), BillingFailure]);
 export type KeepResponse = z.infer<typeof KeepResponse>;
+
+export const WithdrawResponse = KeepResponse;
+export type WithdrawResponse = KeepResponse;

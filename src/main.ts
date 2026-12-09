@@ -10,6 +10,7 @@ import {
   type SyncController,
   createVaultFromPlugin,
   disconnectPlugin,
+  resetPluginVaultData,
   enrollPlugin,
   otherAccountOf,
   pluginDevices,
@@ -36,6 +37,7 @@ import {
   OTHER_SYNC_MANUAL_STEPS,
   WEB_URL,
   disconnectConfirmation,
+  resetConfirmation,
   otherSyncConfirmation,
   panelState,
   pendingRecoveryText,
@@ -136,6 +138,7 @@ export default class NodraPlugin extends Plugin {
     devices: () => void this.devices(),
     recover: () => void this.recoverDialog(),
     disconnect: () => void this.disconnectDialog(),
+    reset: () => void this.resetDialog(),
     confirmNoOtherSync: () => this.confirmNoOtherSyncDialog(),
     turnOffObsidianSync: () => void this.turnOffObsidianSync(),
     resumeAfterOtherTool: () => this.controller?.acknowledgeOtherSyncTool(),
@@ -794,6 +797,42 @@ export default class NodraPlugin extends Plugin {
     }
     new Notice("Nodra: this vault is disconnected. Connect it to your account from the Nodra panel.");
     this.protection = null;
+    await this.restart();
+  }
+
+  /** "Reset local sync data" (bug 2026-12-08): the confirmation says what goes and what stays; nothing is removed unless the user confirms. */
+  private async resetDialog(): Promise<void> {
+    const vaultId = this.settings.vaultId;
+    if (this.busy !== null || this.phase.kind !== "syncing" || vaultId === "") return;
+    const installationId = this.ownership?.installationId ?? this.installationId();
+    let unsynced: number;
+    try {
+      unsynced = (await pluginLocalState({ installationId, vaultId })).unsynced;
+    } catch (e) {
+      new Notice(`Nodra: the local sync data could not be read: ${String(e)}`);
+      return;
+    }
+    const c = resetConfirmation({ unsynced });
+    new ConfirmModal(this.app, c.title, c.text, c.action, () => void this.reset(installationId, vaultId)).open();
+  }
+
+  /** After the confirmation: sync stopped, this vault's local sync data deleted, sync started again (it rebuilds it). */
+  private async reset(installationId: string, vaultId: string): Promise<void> {
+    if (this.busy !== null) return;
+    this.busy = "reset";
+    this.changed();
+    let failed: unknown = null;
+    try {
+      await this.controller?.stop();
+      this.controller = null;
+      await resetPluginVaultData({ installationId, vaultId });
+    } catch (e) {
+      failed = e;
+    } finally {
+      this.busy = null;
+      this.changed();
+    }
+    new Notice(failed === null ? "Nodra: the local sync data was reset. Syncing this vault again." : `Nodra: Could not reset the local sync data: ${String(failed)}`);
     await this.restart();
   }
 

@@ -25,7 +25,7 @@ That's it. Sync runs in the background, and your vault is now at [app.nodranotes
 
 ## Managed or Private: you choose
 
-| | **Managed** (default) | **Private** |
+| | **Managed** (recommended) | **Private** |
 |---|---|---|
 | Encryption | On your device, in transit and at rest | On your device; only you hold the keys |
 | New device | Your sign-in is enough | Sign-in + Encryption Password + Account Secret Key |
@@ -40,8 +40,8 @@ Private mode is end-to-end encrypted.
 |---|---|---|---|
 | Price | €0, forever | €5.99/month or €58.99/year | €11.99/month or €118.99/year |
 | Storage | 500 MB | 10 GB | 100 GB |
-| Vaults | 1 | 10 | unlimited |
-| Plugin installations | 2 | unlimited | unlimited |
+| Vaults | 1 | 10 | 100 |
+| Plugin installations | 2 | 100 | 100 |
 | Version history | 7 days | 90 days | 365 days |
 
 Euro prices include VAT; outside the eurozone, prices are in US dollars plus tax. Full details at [nodranotes.com/#pricing](https://nodranotes.com/#pricing). Payments are handled in Nodra Web through Stripe; the plugin never asks for payment details.

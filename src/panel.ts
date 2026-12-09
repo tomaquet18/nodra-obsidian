@@ -1,5 +1,6 @@
 import type { SyncStatus } from "./controller.js";
 import type { SyncSignal } from "./other-sync.js";
+import { type FreeLimits, type PlanView, NOT_SYNCED_LABEL, planView } from "./plan-text.js";
 
 // The Nodra panel's decisions, free of the `obsidian` runtime: from the plugin's facts (where it is,
 // the login, the account's protection, the controller's status) to the one screen the panel shows, and
@@ -33,6 +34,9 @@ export function pendingRecoveryText(p: PendingRecoveryFacts, at: (ms: number) =>
 
 /** Where accounts are created (§35.2): the plugin creates none. */
 export const WEB_URL = "https://app.nodranotes.com";
+
+/** Where the user upgrades (ADR-017: Nodra Web, Settings → Plan and billing); the plugin never takes payments. */
+export const UPGRADE_URL = WEB_URL;
 
 /** The account's first-time setup (§35.2) is done in Nodra Web: what the panel and the notices say. */
 export const ACCOUNT_NOT_SET_UP = {
@@ -76,6 +80,8 @@ export interface PanelFacts {
   /** When the controller last reached idle with nothing held (this session); null: not yet. */
   readonly lastSyncedAt: number | null;
   readonly now: number;
+  /** The Free plan's limits for the day-10 trial message, when served (plan-text.ts `trialEndingMessage`). */
+  readonly freeLimits?: FreeLimits | null;
 }
 
 export type PanelActionId = "sign-in-again" | "sync-now" | "restart" | "resume-other-tool";
@@ -106,8 +112,27 @@ export type PanelState =
       readonly obsidianSync: boolean;
       readonly problem: string | null;
     }
-  | { readonly kind: "connected"; readonly email: string; readonly protection: Protection | null; readonly sync: SyncWord; readonly lastSynced: string | null; readonly note: string | null; readonly resetting: boolean }
-  | { readonly kind: "attention"; readonly email: string | null; readonly protection: Protection | null; readonly title: string; readonly explanation: string; readonly action: PanelAction | null };
+  | {
+      readonly kind: "connected";
+      readonly email: string;
+      readonly protection: Protection | null;
+      readonly sync: SyncWord;
+      readonly lastSynced: string | null;
+      readonly note: string | null;
+      readonly resetting: boolean;
+      /** §40.2 usage, trial and not-synced files (plan-text.ts); null when nothing is known yet. */
+      readonly plan: PlanView | null;
+    }
+  | {
+      readonly kind: "attention";
+      readonly email: string | null;
+      readonly protection: Protection | null;
+      readonly title: string;
+      readonly explanation: string;
+      readonly action: PanelAction | null;
+      /** While syncing (a held condition such as a full quota): the plan's usage and not-synced files. */
+      readonly plan?: PlanView | null;
+    };
 
 const SIGN_IN_AGAIN: PanelAction = { id: "sign-in-again", label: "Sign in again" };
 const SYNC_NOW: PanelAction = { id: "sync-now", label: "Sync now" };
@@ -147,7 +172,7 @@ export function relativeTime(then: number, now: number): string {
 
 export function panelState(f: PanelFacts): PanelState {
   const email = f.email ?? "";
-  const attention = (title: string, explanation: string, action: PanelAction | null): PanelState => ({ kind: "attention", email: f.email, protection: f.protection, title, explanation, action });
+  const attention = (title: string, explanation: string, action: PanelAction | null, plan?: PlanView | null): PanelState => ({ kind: "attention", email: f.email, protection: f.protection, title, explanation, action, ...(plan === undefined ? {} : { plan }) });
   const connect = (again: boolean): PanelState => ({ kind: "connect", email, protection: f.protection, busy: f.busy === "connect", problem: f.problem, again });
   const p = f.phase;
   switch (p.kind) {
@@ -189,10 +214,11 @@ export function panelState(f: PanelFacts): PanelState {
   }
 
   function fromStatus(s: SyncStatus): PanelState {
+    const plan = planView({ usage: s.usage, notSynced: s.notSynced, now: f.now, free: f.freeLimits ?? null });
     if (s.reenroll === true) return connect(true);
     if (s.code === "OTHER_SYNC_TOOL" && s.kind === "error") return attention(RUNTIME_OTHER_SYNC_TITLE, runtimeOtherSyncExplanation(s), RESUME_OTHER_TOOL);
     const known = s.code === undefined ? undefined : ATTENTION[s.code];
-    if (known !== undefined && (s.kind === "idle" || s.kind === "error")) return attention(known.title, known.explanation, known.action);
+    if (known !== undefined && (s.kind === "idle" || s.kind === "error")) return attention(known.title, known.explanation, known.action, plan);
     if (s.kind === "error" && s.retrying !== true) return attention("Sync stopped", sentence(s.detail ?? "an unknown error"), TRY_AGAIN);
     const connected = (sync: SyncWord, note: string | null = null): PanelState => ({
       kind: "connected",
@@ -202,6 +228,7 @@ export function panelState(f: PanelFacts): PanelState {
       lastSynced: f.lastSyncedAt === null ? null : relativeTime(f.lastSyncedAt, f.now),
       note,
       resetting: f.busy === "reset",
+      plan,
     });
     if (s.kind === "paused") return connected("paused");
     if (!f.online || s.code === "UNREACHABLE") return connected("offline");
@@ -293,15 +320,20 @@ export function resetConfirmation(o: { readonly unsynced: number }): { readonly 
 
 const BAR: Record<SyncWord, string> = { synced: "synced", syncing: "syncing", paused: "paused", offline: "offline" };
 
-/** The status bar item's text (clicking it opens the panel). */
+/** How many new files are not synced (§12.6 v24), for the status bar. */
+const notSyncedCount = (s: PanelState) => ((s.kind === "connected" || s.kind === "attention") && s.plan ? s.plan.notSynced.length : 0);
+
+/** The status bar item's text (clicking it opens the panel); the not-synced files are its indicator. */
 export function statusBarText(s: PanelState): string {
   const word = s.kind === "loading" ? "starting" : s.kind === "signed-out" ? "signed out" : s.kind === "connected" ? BAR[s.sync] : s.kind === "attention" || s.kind === "other-account" || s.kind === "other-sync-tool" || s.kind === "not-set-up" ? "needs attention" : "not connected";
-  return `Nodra: ${word}`;
+  const n = notSyncedCount(s);
+  return n === 0 ? `Nodra: ${word}` : `Nodra: ${word} · ${n} ${NOT_SYNCED_LABEL.toLowerCase()}`;
 }
 
 /** The status bar item's tooltip: the explanation behind the word. */
 export function statusBarTitle(s: PanelState): string {
-  if (s.kind === "attention" || s.kind === "other-account" || s.kind === "other-sync-tool" || s.kind === "not-set-up") return `${s.title}. ${s.explanation}`;
-  if (s.kind === "connected") return [s.note, s.lastSynced === null ? null : `Last synced ${s.lastSynced}`].filter((x) => x !== null).join(" · ") || "Open the Nodra panel";
+  const notSynced = (s.kind === "connected" || s.kind === "attention") && s.plan ? s.plan.notSyncedText : null;
+  if (s.kind === "attention" || s.kind === "other-account" || s.kind === "other-sync-tool" || s.kind === "not-set-up") return [`${s.title}. ${s.explanation}`, notSynced].filter((x) => x !== null).join(" ");
+  if (s.kind === "connected") return [notSynced, s.note, s.lastSynced === null ? null : `Last synced ${s.lastSynced}`].filter((x) => x !== null).join(" · ") || "Open the Nodra panel";
   return "Open the Nodra panel";
 }

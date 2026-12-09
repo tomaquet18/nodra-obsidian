@@ -1,6 +1,7 @@
 import type { AccountSecrets } from "@nodra/sync-client";
 import { ItemView, Setting, type WorkspaceLeaf } from "obsidian";
 import { type PanelActionId, type PanelFacts, type PanelState, type Protection, WEB_URL, panelState } from "./panel.js";
+import { type PlanView, UPGRADE_LABEL } from "./plan-text.js";
 
 // The Nodra panel in the right sidebar: it renders panel.ts's state and wires each control to one of
 // the plugin's existing flows (PanelActions, main.ts). No decision is taken here. The Encryption Password
@@ -39,6 +40,8 @@ export interface PanelActions {
   resumeAfterOtherTool(): void;
   /** Nodra Web in the browser, where the account is set up (§35.2). */
   openWeb(): void;
+  /** The upgrade page (panel.ts `UPGRADE_URL`): a plan limit is reached or the trial is ending (§40.2). */
+  upgrade(): void;
 }
 
 export interface PanelSource {
@@ -134,6 +137,7 @@ export class NodraPanelView extends ItemView {
         this.status(el, `is-${s.sync}`, SYNC_TEXT[s.sync]);
         if (s.lastSynced !== null) el.createEl("p", { text: `Last synced ${s.lastSynced}`, cls: "nodra-panel-muted" });
         if (s.note !== null) el.createEl("p", { text: s.note, cls: "nodra-panel-muted" });
+        if (s.plan !== null) this.plan(el, s.plan);
         const paused = s.sync === "paused";
         new Setting(el)
           .addButton((b) => b.setButtonText("Sync now").setCta().onClick(() => a.syncNow()))
@@ -179,6 +183,7 @@ export class NodraPanelView extends ItemView {
         el.createEl("p", { text: s.explanation });
         const action = s.action;
         if (action !== null) new Setting(el).addButton((b) => b.setButtonText(action.label).setCta().onClick(() => this.run(action.id)));
+        if (s.plan != null) this.plan(el, s.plan);
         if (s.email !== null) this.account(el, s.email, s.protection, true);
         return;
       }
@@ -266,6 +271,24 @@ export class NodraPanelView extends ItemView {
           void this.source.actions.connect(secrets);
         }),
     );
+  }
+
+  /** §40.2: usage, trial, and each new file the server has not accepted, marked "Not synced". */
+  private plan(el: HTMLElement, p: PlanView): void {
+    new Setting(el).setName("Plan").setHeading();
+    if (p.usage !== null) el.createEl("p", { text: p.usage, cls: "nodra-panel-usage" });
+    if (p.trial !== null) el.createEl("p", { text: p.trial, cls: "nodra-panel-muted" });
+    if (p.trialMessage !== null) el.createEl("p", { text: p.trialMessage, cls: "nodra-panel-trial" });
+    if (p.notSyncedText !== null) el.createEl("p", { text: p.notSyncedText, cls: ["nodra-panel-problem", "mod-warning"] });
+    if (p.notSynced.length > 0) {
+      const list = el.createEl("ul", { cls: "nodra-panel-not-synced" });
+      for (const f of p.notSynced) {
+        const item = list.createEl("li");
+        item.createSpan({ text: f.path, cls: "nodra-panel-path" });
+        item.createSpan({ text: f.label, cls: "nodra-panel-not-synced-marker" });
+      }
+    }
+    if (p.upgrade) new Setting(el).addButton((b) => b.setButtonText(UPGRADE_LABEL).setCta().onClick(() => this.source.actions.upgrade()));
   }
 
   private account(el: HTMLElement, email: string, protection: Protection | null, connected: boolean): void {

@@ -66,8 +66,16 @@ export function needsReenrollment(error: unknown): boolean {
   return REENROLL_CODES.has(failureOf(error).code);
 }
 
-/** Retried only when the condition changes (§11.1, §12.6): the user is told once. */
-export const CONDITION_CODES: ReadonlySet<string> = new Set(["QUOTA_EXCEEDED", "VAULT_DELETING"]);
+/**
+ * Retried only when the condition changes (§11.1, §12.6): the user is told once. PLAN_LIMIT_EXCEEDED only
+ * reaches here as a fallback: the runner answers a commit's PLAN_LIMIT_EXCEEDED (FILES) itself as a
+ * definitive rejection of its creations (runner.ts `commitRefusedForFiles`), so edits and deletes go on;
+ * one it cannot read that way (no limit fields, or an entry without creations) waits like QUOTA_EXCEEDED.
+ */
+export const CONDITION_CODES: ReadonlySet<string> = new Set(["QUOTA_EXCEEDED", "VAULT_DELETING", "PLAN_LIMIT_EXCEEDED"]);
+
+/** Conditions of growth (§40.2): only what needs quota or creates files waits; delete-only requests go on. */
+const GROWTH_CODES: ReadonlySet<string> = new Set(["QUOTA_EXCEEDED", "PLAN_LIMIT_EXCEEDED"]);
 
 /** A wait the server set (retry-after, a lease): "Sync now" does not cut it short. */
 export const SERVER_TIMED_CODES: ReadonlySet<string> = new Set(["RATE_LIMITED", "UPLOAD_IN_PROGRESS"]);
@@ -126,7 +134,7 @@ export function reactionTo(
   const { code } = failure;
   // Any other 401/403 is a refusal of these credentials too (the gateway's own codes, §11.3).
   if (STOP_CODES.has(code) || failure.status === 401 || failure.status === 403) return { kind: "stop", code };
-  if (code === "QUOTA_EXCEEDED" && !request.deletesOnly) return { kind: "hold", scope: "nonDeletes", code, delaySeconds: Infinity };
+  if (GROWTH_CODES.has(code) && !request.deletesOnly) return { kind: "hold", scope: "nonDeletes", code, delaySeconds: Infinity };
   if (CONDITION_CODES.has(code)) return { kind: "hold", scope: "writes", code, delaySeconds: Infinity };
   const write = WRITE_BACKOFF.get(code);
   const b = write ?? UNKNOWN_BACKOFF;

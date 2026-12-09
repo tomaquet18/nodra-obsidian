@@ -423,7 +423,13 @@ export type DefinitiveRejection =
   | "BLOB_UNAVAILABLE"
   | "EPOCH_STALE"
   | "INVALID_BATCH"
-  | "BLOB_ID_CONFLICT";
+  | "BLOB_ID_CONFLICT"
+  /**
+   * §12.6 v24 / §40.2 (limit FILES): the batch creates a file the plan has no room for. The entry is retired
+   * like any rejection (nothing recorded in R, nothing blocked); what keeps its new files local and when they
+   * go again is the client's (sync-client plan-limit.ts).
+   */
+  | "PLAN_LIMIT_EXCEEDED";
 
 export interface ConfirmedRevision {
   readonly objectId: ObjectId;

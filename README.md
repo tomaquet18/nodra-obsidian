@@ -1,6 +1,6 @@
 # Nodra for Obsidian
 
-Open your vault in any browser (a work PC, a Chromebook, a borrowed laptop) and keep it in two-way encrypted sync with your devices. Free plan, no credit card.
+Open your vault in any browser (a work PC, a Chromebook, a borrowed laptop) and keep it in two-way encrypted sync with your devices. 14 days of Pro free, then a free plan forever, no credit card.
 
 ![Your vault open in Nodra Web, in the browser](docs/nodra-web.png)
 
@@ -19,7 +19,7 @@ That's it. Sync runs in the background, and your vault is now at [app.nodranotes
 - **Your vault in any browser.** Read and edit your notes where you can't install Obsidian.
 - **Two-way sync** between your desktops and the web, attachments included. Non-overlapping edits are merged; real conflicts become a conflict copy, never conflict markers in your note.
 - **Encryption on your device** before anything is uploaded.
-- **Version history** kept on Nodra's servers: 7 days on Free, 90 on Pro, 365 on Max.
+- **Version history** kept on Nodra's servers: 7 days on Free, 365 on Pro.
 - **Device management**: see every connected device and revoke any of them.
 - **Personal and work use** allowed on every plan.
 
@@ -36,15 +36,18 @@ Private mode is end-to-end encrypted.
 
 ## Plans
 
-| | **Free** | **Pro** | **Max** |
-|---|---|---|---|
-| Price | €0, forever | €5.99/month or €58.99/year | €11.99/month or €118.99/year |
-| Storage | 500 MB | 10 GB | 100 GB |
-| Vaults | 1 | 10 | 100 |
-| Plugin installations | 2 | 100 | 100 |
-| Version history | 7 days | 90 days | 365 days |
+| | **Free** | **Pro** |
+|---|---|---|
+| Price | €0, forever | €5.99/month or €58.99/year |
+| Files and storage | 750 files or 200 MB, whichever comes first | Unlimited (fair use) |
+| Vaults | 1 | Unlimited |
+| Desktop installations of the plugin | 1 | Unlimited |
+| Browsers | Unlimited | Unlimited |
+| Version history | 7 days | 365 days |
 
-Euro prices include VAT; outside the eurozone, prices are in US dollars plus tax. Full details at [nodranotes.com/#pricing](https://nodranotes.com/#pricing). Payments are handled in Nodra Web through Stripe; the plugin never asks for payment details.
+Every new account gets **14 days of Pro free**, no card needed, and then moves to Free unless you upgrade. Over the Free limit nothing is deleted: new files stay in your vault, marked as not synced, until you upgrade or make room. Accounts already on Free before the 750-file limit keep their original limits.
+
+Euro prices include VAT; outside the eurozone, prices are in US dollars plus tax. Full details at [nodranotes.com/#pricing](https://nodranotes.com/#pricing). Payments are handled on nodranotes.com, in Nodra Web, through Stripe; the plugin never asks for payment details.
 
 ## Before you start
 
@@ -74,7 +77,7 @@ Guides, troubleshooting and recovery: [nodranotes.com/docs](https://nodranotes.c
 | | Nodra | Syncstone | Obsidian Sync |
 |---|---|---|---|
 | Edit your vault in any browser | Yes | Yes | No |
-| Free plan | Yes, forever (500 MB) | 14-day trial | No |
+| Free plan | Yes, forever (750 files or 200 MB) | 14-day trial | No |
 | End-to-end encryption | Private mode, every plan | Always on | Optional (on by default) |
 | Work and commercial use | Allowed on every plan | Not allowed (private use only) | Allowed |
 | iPhone and Android | Not yet | Through the Obsidian app and its web app | Yes |

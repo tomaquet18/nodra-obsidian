@@ -22,6 +22,7 @@ export const emptyVault = (): VaultState => ({
   intentState: emptyIntentState(),
   fileStats: new Map(),
   otherSync: EMPTY_OTHER_SYNC_FACTS,
+  notSynced: new Map(),
 });
 
 export const SECRET_TEXT = "secret note body";
@@ -105,5 +106,7 @@ export function richVault(leaderEpoch = 0): VaultState {
     },
     fileStats: new Map([["a.md", { size: 3, mtime: 7, hash: "h-a", readAt: 12_000 }]]),
     otherSync: { explainedWrites: new Map([["o1", "h-r0"]]), acknowledged: new Map([["o1", "r3"]]) },
+    // Refusal order is not key order: the store keeps it (plan-limit.ts heldCreations releases the first ones).
+    notSynced: new Map([["o7", "QUOTA"], ["o5", "FILES"]]),
   };
 }

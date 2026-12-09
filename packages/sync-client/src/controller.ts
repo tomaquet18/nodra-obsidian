@@ -7,6 +7,7 @@ import type { BlobCrypto, ChannelPort, DeviceLocalCrypto, FileSystem, LockManage
 import { reencryptPass } from "./reencrypt.js";
 import { CONDITION_CODES, failureOf, isStop, needsReenrollment } from "./retry.js";
 import type { ContentArrival } from "@nodra/sync-core";
+import { type FileRoom, type FounderOffer, type FreeLimits, type NotSyncedFile, type SyncUsage, heldCreations, notSyncedFiles } from "./plan-limit.js";
 import { type Client, OtherSyncToolError, type ShownArrival, activeHold, newMemory, releaseHolds, retryAt } from "./runner.js";
 import { type SecurityAlert, type SecurityMonitor, httpSecurityEvents, securityMonitor } from "./security-events.js";
 import { type VaultStore, adoptReplica, initVault, loadVault, openVaultStore } from "./store.js";
@@ -39,9 +40,16 @@ export interface Timing {
   readonly backoffMs: number;
   /** Consecutive failures before pausing. */
   readonly maxFailures: number;
+  /**
+   * §12.6 v24: how often an idle leader reads getRootState again while new files wait for the file limit
+   * (an upgrade, or files deleted on another device). Default 10 minutes; "Sync now" reads it at once.
+   */
+  readonly limitsRefreshMs?: number;
 }
 
 export const DEFAULT_TIMING: Timing = { pollMs: 30_000, backoffMs: 2_000, maxFailures: 5 };
+
+const LIMITS_REFRESH_MS = 10 * 60_000;
 
 /**
  * The plan's limits the runner cuts batches and decides rule 8 with (§11.2, §12.1, §40.1). Never
@@ -50,6 +58,23 @@ export const DEFAULT_TIMING: Timing = { pollMs: 30_000, backoffMs: 2_000, maxFai
 export interface PlanLimits {
   readonly pendingBudgetBytes: number;
   readonly maxBlobBytes: number;
+  /**
+   * §40.2, ADR-026: the plan's file limit (null: none) and the account's live files, from getRootState.
+   * Absent (a host that does not read them): no limit is known, so a creation refused for the file limit
+   * waits until a read that serves them.
+   */
+  readonly maxFiles?: number | null;
+  readonly liveFiles?: number;
+  /** §40.1: the plan's storage quota, for the usage the host shows. */
+  readonly quotaBytes?: number;
+  /** The account's stored bytes (GET /v1/billing `usage.bytes`); null when the server did not say. */
+  readonly usedBytes?: number | null;
+  /** §40.2: when the 14-day Pro trial ends (Unix ms) while it grants the plan; null otherwise. */
+  readonly trialEndsAt?: number | null;
+  /** GET /v1/billing `freeLimits`: the account's free plan's limits, what it drops to; null when not served. */
+  readonly freeLimits?: FreeLimits | null;
+  /** GET /v1/billing `founderOffer`; null when not served. */
+  readonly founderOffer?: FounderOffer | null;
 }
 
 export type SyncStatus = {
@@ -73,6 +98,17 @@ export type SyncStatus = {
    * of renames of another replica. `acknowledgeOtherSyncTool` accepts exactly these arrivals and resumes.
    */
   readonly otherSyncTool?: { readonly arrivals: readonly ShownArrival[]; readonly renames: number };
+  /**
+   * §40.2, ADR-026: the plan's usage as last served (getRootState, GET /v1/billing), with this replica's
+   * own confirmed creations and deletes since. Absent until a leadership read the limits.
+   */
+  readonly usage?: SyncUsage;
+  /**
+   * §12.6 v24: this vault's new files the server refused to create (PLAN_LIMIT_EXCEEDED FILES, or
+   * QUOTA_EXCEEDED), kept on this device, by path. Absent: not known yet (no leadership loaded the vault);
+   * empty: none. A persisted fact; a file leaves the list when it syncs or is deleted.
+   */
+  readonly notSynced?: readonly NotSyncedFile[];
 };
 
 /**
@@ -222,10 +258,64 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
   const { vaultId } = d.settings;
   const { installNs } = d;
   let status: SyncStatus = { kind: "syncing" };
-  const setStatus = (s: SyncStatus) => {
-    if (s.kind === status.kind && s.detail === status.detail) return;
+  // §40.2 / §12.6 v24: the usage and the not-synced files travel with every status (`withPlan`); a change
+  // of either alone is a new status too.
+  let usage: SyncUsage | null = null;
+  /** null until a leadership loaded the vault's facts: absent from the status means unknown, [] means none. */
+  let notSynced: readonly NotSyncedFile[] | null = null;
+  const planKey = (s: SyncStatus) => JSON.stringify([s.usage ?? null, s.notSynced ?? null]);
+  const withPlan = (s: SyncStatus): SyncStatus => {
+    const { usage: _u, notSynced: _n, ...rest } = s;
+    return { ...rest, ...(usage === null ? {} : { usage }), ...(notSynced === null ? {} : { notSynced }) };
+  };
+  const setStatus = (raw: SyncStatus) => {
+    const s = withPlan(raw);
+    if (s.kind === status.kind && s.detail === status.detail && planKey(s) === planKey(status)) return;
     status = s;
     d.onStatus?.(s);
+  };
+  /** The limits as last read, and when (Date.now()). */
+  let limits: PlanLimits | null = null;
+  let limitsReadAt = -Infinity;
+  /** "Sync now" asked for the limits again: read at the next idle, between ticks. */
+  let limitsDue = false;
+  const roomOf = (l: PlanLimits): FileRoom | null => (l.maxFiles === undefined ? null : { maxFiles: l.maxFiles, liveFiles: l.liveFiles ?? 0 });
+  /** Recomputes the usage and the not-synced files from the leading client; a change re-emits the status. */
+  const publishPlan = () => {
+    if (limits !== null) {
+      const room = active?.memory.files ?? roomOf(limits);
+      usage = {
+        maxFiles: room?.maxFiles ?? null,
+        liveFiles: room?.liveFiles ?? limits.liveFiles ?? 0,
+        quotaBytes: limits.quotaBytes ?? null,
+        usedBytes: limits.usedBytes ?? null,
+        trialEndsAt: limits.trialEndsAt ?? null,
+        freeLimits: limits.freeLimits ?? null,
+        founderOffer: limits.founderOffer ?? null,
+      };
+    }
+    if (active !== null) notSynced = notSyncedFiles(active.shell.state);
+    setStatus(status);
+  };
+  /**
+   * §12.6 v24: getRootState again (an upgrade, files deleted elsewhere): the leading client's file room is
+   * replaced by the server's, which may let refused creations go. A failed read keeps the known room.
+   * Returns true when it let some go.
+   */
+  const refreshLimits = async (): Promise<boolean> => {
+    limitsReadAt = Date.now();
+    const fresh = await d.planLimits().catch(() => null);
+    if (fresh === null) return false;
+    limits = fresh;
+    const c = active;
+    let released = false;
+    if (c !== null) {
+      const before = heldCreations(c.shell.state.notSynced, c.memory.files).size;
+      c.memory.files = roomOf(fresh);
+      released = heldCreations(c.shell.state.notSynced, c.memory.files).size < before;
+    }
+    publishPlan();
+    return released;
   };
 
   let halted = false; // paused by the user, by a failure, or stopped
@@ -366,7 +456,12 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
       vaultId,
       fs: (epoch) => d.fs({ epoch, store, dlc: installation.dlc }),
       ...(steal ? { steal: true } : {}),
-      client: async (epoch, fs, notify): Promise<Client> => (active = {
+      client: async (epoch, fs, notify): Promise<Client> => {
+        // §22 getRootState, asked again by every leadership (§40.1: the server may change them).
+        const read = await d.planLimits();
+        limits = read;
+        limitsReadAt = Date.now();
+        active = {
         shell: {
           fs,
           hasher: installation.hasher,
@@ -382,10 +477,10 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
         backend,
         blobs,
         now: () => performance.now() / 1000,
-        // §22 getRootState, asked again by every leadership (§40.1: the server may change them).
-        ...(await d.planLimits()),
+        pendingBudgetBytes: read.pendingBudgetBytes,
+        maxBlobBytes: read.maxBlobBytes,
         wallClock: () => Date.now(),
-        memory: newMemory(),
+        memory: { ...newMemory(), files: roomOf(read) },
         ...(d.detectOtherSyncTools === true ? { otherSyncTool: { acknowledged: acknowledgedArrivals } } : {}),
         notify,
         log: (event) => {
@@ -393,10 +488,17 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
           if (message !== null) d.notice?.(message);
           d.log?.(event);
         },
-      }),
+        };
+        publishPlan();
+        return active;
+      },
       idle: async (wake) => {
         failures = 0;
         if (securityStale) checkSecurity();
+        if (limitsDue) {
+          limitsDue = false;
+          await refreshLimits();
+        }
         if (kick.fired()) {
           kick = signal(); // woken during the tick: tick again
           return;
@@ -411,6 +513,10 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
           }
           if (pass.error !== null || pass.listed > 0) reencryptAfterSleep = true;
         }
+        publishPlan();
+        // §12.6 v24: while new files wait for the file limit, read it again now and then (never per tick).
+        const filesWaiting = active !== null && [...active.shell.state.notSynced.values()].includes("FILES");
+        if (filesWaiting && Date.now() - limitsReadAt >= (timing.limitsRefreshMs ?? LIMITS_REFRESH_MS) && (await refreshLimits())) return; // room: tick
         const hold = active === null ? null : activeHold(active);
         const detail = hold !== null ? `waiting: ${HOLD_TEXT[hold.code] ?? `server: ${hold.code}`}` : backendProblem;
         setStatus(detail === null ? { kind: "idle" } : { kind: "idle", detail, ...(hold !== null ? { code: hold.code } : {}) });
@@ -517,6 +623,9 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
       if (halted && status.kind === "error") begin();
       else {
         if (active !== null) releaseHolds(active, "user"); // the user says the condition may be over
+        // §12.6 v24: the user may have upgraded or made room: the limits are read again, then a tick.
+        // Read between ticks (`idle`), never during one: a room read while a tick commits could be stale.
+        if (active !== null && active.shell.state.notSynced.size > 0) limitsDue = true;
         wakeUp();
       }
     },

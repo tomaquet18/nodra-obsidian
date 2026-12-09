@@ -1110,9 +1110,29 @@ export function trustedVaultCrypto(s: TrustSession, identity: TrustedIdentity, o
  */
 export function sessionPlanLimits(s: TrustSession, transport: AccountTransport = accountTransport(s)): () => Promise<PlanLimits> {
   return async () => {
-    const { pendingBudgetBytes, maxBlobBytes } = await transport.rootState();
-    return { pendingBudgetBytes, maxBlobBytes };
+    const [root, billing] = await Promise.all([transport.rootState(), billingFacts(s)]);
+    const { pendingBudgetBytes, maxBlobBytes, maxFiles, liveFiles, quotaBytes, trialEndsAt } = root;
+    return { pendingBudgetBytes, maxBlobBytes, maxFiles, liveFiles, quotaBytes, trialEndsAt, ...billing };
   };
+}
+
+/**
+ * What GET /v1/billing adds to getRootState (login only, ADR-017): the account's stored bytes for the usage
+ * line ("Y of 200 MB"), its free plan's limits (the trial's day-10 message) and the founder offer (day 12).
+ * Informative: any failure is null, never a failed leadership.
+ */
+async function billingFacts(s: TrustSession): Promise<Pick<PlanLimits, "usedBytes" | "freeLimits" | "founderOffer">> {
+  const none = { usedBytes: null, freeLimits: null, founderOffer: null };
+  try {
+    const res = await s.fetch(`${base(s)}${P.billingRoutes.state}`, { method: "GET", headers: await s.sessionHeaders() });
+    if (!res.ok) return none;
+    const parsed = P.BillingStateResponse.safeParse(await res.json());
+    if (!parsed.success || !parsed.data.ok) return none;
+    const b = parsed.data.billing;
+    return { usedBytes: b.usage.bytes, freeLimits: b.freeLimits, founderOffer: b.founderOffer };
+  } catch {
+    return none;
+  }
 }
 
 /**

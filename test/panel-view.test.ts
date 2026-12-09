@@ -30,6 +30,7 @@ function actions(): PanelActions & { [K in keyof PanelActions]: ReturnType<typeo
     turnOffObsidianSync: vi.fn(),
     resumeAfterOtherTool: vi.fn(),
     openWeb: vi.fn(),
+    upgrade: vi.fn(),
   } as never;
 }
 
@@ -323,5 +324,22 @@ describe("another sync tool on this vault folder (§20.2, NOTES question 416)", 
     expect(p.a.turnOffObsidianSync).toHaveBeenCalledTimes(1);
     p.update({ problem: "Obsidian Sync could not be turned off from here. Open Settings → Core plugins, turn off Sync, then select Try again." });
     expect(p.el.querySelector(".nodra-panel-problem")?.textContent).toContain("Open Settings → Core plugins");
+  });
+});
+
+describe("the plan (§40.2, S8)", () => {
+  it("usage, each not-synced file with its marker, and Upgrade, which opens the upgrade page", async () => {
+    const usage = { maxFiles: 750, liveFiles: 750, quotaBytes: 200_000_000, usedBytes: 41_000_000, trialEndsAt: null };
+    const notSynced = [{ objectId: "o1", path: "inbox/new.md", reason: "FILES" as const }];
+    const p = await open({ ...signedIn, phase: syncing({ kind: "idle", usage, notSynced }) });
+    expect(p.el.querySelector(".nodra-panel-usage")?.textContent).toBe("750 of 750 files · 41 of 200 MB");
+    expect([...p.el.querySelectorAll(".nodra-panel-not-synced li")].map((li) => li.textContent)).toEqual(["inbox/new.mdNot synced"]);
+    expect(p.text()).toContain("This note isn't on your other devices. You've reached 750 files.");
+    p.button("Upgrade").click();
+    expect(p.a.upgrade).toHaveBeenCalledTimes(1);
+    // Nothing refused: the usage stays, the marker list and Upgrade go.
+    p.update({ phase: syncing({ kind: "idle", usage: { ...usage, liveFiles: 12 }, notSynced: [] }) });
+    expect(p.el.querySelector(".nodra-panel-not-synced")).toBeNull();
+    expect(p.buttons().map((b) => b.textContent)).not.toContain("Upgrade");
   });
 });

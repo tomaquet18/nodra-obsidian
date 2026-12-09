@@ -1,5 +1,6 @@
 import Dexie from "dexie";
 import { type ClientFacts, type Content, type Intent, type IntentState, type ObjectId, adoptReplicaId, fencedWriteAllowed, takeLeadership as nextLeaderEpoch } from "@nodra/sync-core";
+import type { NotSyncedReason } from "./plan-limit.js";
 import type { DeviceLocalCrypto } from "./ports.js";
 import type { ClientJournalEntry, Observation, VaultState } from "./state.js";
 
@@ -14,7 +15,7 @@ import type { ClientJournalEntry, Observation, VaultState } from "./state.js";
 // sealed; encryption (Device Local Key, rule 16) happens before the transaction opens, decryption
 // after the read transaction closes. No caller can pass a callback into a transaction.
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 /** The vault-state tables of schema versions 1 to 3. */
 const SCHEMA_V3 = {
@@ -56,7 +57,12 @@ const SCHEMA = {
   explainedWrites: "objectId",
   /** §20.2: the remote revision per object whose arrival the user accepted. Added in schema version 6. */
   acknowledgedArrivals: "objectId",
+  /** §12.6, §40.2: new files the server refused to create (plan-limit.ts). Added in schema version 7. */
+  notSynced: "objectId, position",
 } as const;
+
+/** The vault-state tables of schema version 6. */
+const SCHEMA_V6 = (({ notSynced: _, ...rest }) => rest)(SCHEMA);
 
 /** The vault-state tables of schema versions 4 and 5. */
 const SCHEMA_V5 = { ...SCHEMA_V3, fileStats: "path" } as const;
@@ -79,6 +85,9 @@ const FILE_SEQ_SCHEMA = { fileSeq: "id" } as const;
  * not), which is also why its writes are not fenced.
  */
 const PINS_SCHEMA = { pins: "id" } as const;
+
+/** Every table of schema version 6, as that version declared them (the upgrade test opens a database with it). */
+export const SCHEMA_V6_STORES = { ...SCHEMA_V6, ...FILES_SCHEMA, ...FILE_SEQ_SCHEMA, ...PINS_SCHEMA } as const;
 
 export type TableName = keyof typeof SCHEMA;
 export const TABLES = Object.keys(SCHEMA) as TableName[];
@@ -129,6 +138,8 @@ export async function openVaultStore(options: StoreOptions): Promise<VaultStore>
   // its start, which is what §34.1 keeps possible and what §35.3 already requires.
   db.version(5).stores({ ...SCHEMA_V5, ...FILES_SCHEMA, ...FILE_SEQ_SCHEMA, ...PINS_SCHEMA });
   // Version 6: the §20.2 other-sync-tool facts, new and empty (nothing explained, nothing accepted).
+  db.version(6).stores(SCHEMA_V6_STORES);
+  // Version 7: the not-synced new files (§12.6, §40.2), new and empty: nothing was refused before it.
   db.version(SCHEMA_VERSION).stores({ ...SCHEMA, ...FILES_SCHEMA, ...FILE_SEQ_SCHEMA, ...PINS_SCHEMA });
   await db.open();
   return { db };
@@ -212,6 +223,7 @@ function rowsOf(s: VaultState): Rows {
   for (const [path, e] of s.fileStats) put("fileStats", path, { path, ...e });
   for (const [objectId, hash] of s.otherSync.explainedWrites) put("explainedWrites", objectId, { objectId, hash });
   for (const [objectId, revisionId] of s.otherSync.acknowledged) put("acknowledgedArrivals", objectId, { objectId, revisionId });
+  [...s.notSynced].forEach(([objectId, reason], position) => put("notSynced", objectId, { objectId, reason, position }));
   return rows;
 }
 
@@ -363,6 +375,7 @@ export async function loadVault(store: VaultStore, dlc: DeviceLocalCrypto): Prom
       explainedWrites: new Map(rows.explainedWrites.map((r) => [r.objectId as string, r.hash as string])),
       acknowledged: new Map(rows.acknowledgedArrivals.map((r) => [r.objectId as string, r.revisionId as string])),
     },
+    notSynced: new Map(byPosition(rows.notSynced).map((r) => [r.objectId as string, r.reason as NotSyncedReason])),
   };
 }
 

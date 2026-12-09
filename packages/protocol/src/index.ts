@@ -180,6 +180,12 @@ export const CommitResponse = z.union([
     revisions: z.array(z.object({ objectId: Uuid, revisionId: Uuid, sequence: Uint, createdSequence: Uint, contentFingerprint: Hex32.nullable().optional() })),
   }),
   z.object({ kind: z.literal("REJECTED"), code: z.literal("VAULT_DELETING") }),
+  /**
+   * §40.2: the batch creates objects and the account's live files after it would exceed the plan's file
+   * limit (`maxFiles`, getRootState). Edits, renames and deletes never get it. Not stored: the same
+   * mutation commits once the account is under the limit (a delete, or a plan with more files).
+   */
+  z.object({ kind: z.literal("REJECTED"), code: z.literal("PLAN_LIMIT_EXCEEDED"), limit: z.literal("FILES"), maxFiles: Uint, liveFiles: Uint }),
   z.object({
     kind: z.literal("REJECTED"),
     code: CommitCode,
@@ -618,6 +624,19 @@ export const RootStateResponse = z.object({
    * (the `vaults` below). Null: the plan sets no limit. The Worker applies it again (PLAN_LIMIT_EXCEEDED).
    */
   maxVaults: Uint.nullable(),
+  /**
+   * §40.2: how many live files (all vaults, notes and attachments alike) the plan syncs; null: no limit.
+   * A commit that creates objects past it answers PLAN_LIMIT_EXCEEDED (limit FILES). An older server's
+   * answer without it reads as null.
+   */
+  maxFiles: Uint.nullable().default(null),
+  /** §40.1: the account's live files now (objects whose head is not deleted), counted by the server. */
+  liveFiles: Uint.default(0),
+  /**
+   * When the account's 14-day Pro trial ends (Unix ms), only while the trial is what grants its plan (no
+   * subscription does); null otherwise. Unsigned and informative.
+   */
+  trialEndsAt: Uint.nullable().default(null),
   /** Null before GENESIS: the account has not run §35.2 yet. */
   profile: HexBytes.nullable(),
   configBlob: HexBytes.nullable(),
@@ -793,6 +812,33 @@ export const BillingErrorCode = z.enum([
 export type BillingErrorCode = z.infer<typeof BillingErrorCode>;
 const BillingFailure = z.object({ ok: z.literal(false), code: BillingErrorCode });
 
+/** A plan's limits as its `plans` row holds them (odd/tasks/two-plans-trial.md T8). */
+export const FreeLimits = z.object({
+  quotaBytes: Uint,
+  maxBlobBytes: Uint,
+  maxVaults: Uint.nullable(),
+  maxPlugins: Uint.nullable(),
+  maxFiles: Uint.nullable(),
+  historyRetentionDays: Uint,
+});
+export type FreeLimits = z.infer<typeof FreeLimits>;
+
+/** A price pair as configured list prices ("3.99"): EUR includes VAT, USD is before tax (§40). */
+const IntervalPrices = z.object({ month: z.string(), year: z.string() });
+/** The founder offer (S6): open, with its prices, or closed. */
+export const FounderOfferState = z.discriminatedUnion("open", [
+  z.object({
+    open: z.literal(true),
+    prices: z.object({ EUR: IntervalPrices, USD: IntervalPrices }),
+    /** The cap: for the first this-many subscriptions on a founder price. */
+    maxSubscriptions: Uint,
+    /** RFC 3339: the offer's exclusive end (its last day is the day before, in Europe/Madrid). */
+    until: z.string(),
+  }),
+  z.object({ open: z.literal(false) }),
+]);
+export type FounderOfferState = z.infer<typeof FounderOfferState>;
+
 /**
  * §22 `getBilling`: the plan and the subscription that grants it, from the cache. Dates are RFC 3339.
  * `limits` and `usage` (beyond §22's list) let the billing screen show usage against the plan.
@@ -812,6 +858,14 @@ export const BillingState = z.object({
   abandonedCheckout: z.object({ plan: PaidPlan, interval: BillingInterval }).nullable().default(null),
   limits: z.object({ quotaBytes: Uint, maxBlobBytes: Uint, maxVaults: Uint.nullable(), maxPlugins: Uint.nullable(), historyRetentionDays: Uint }),
   usage: z.object({ bytes: Uint, vaults: Uint }),
+  /**
+   * The limits of the account's own free plan (FREE, or FREE_LEGACY when grandfathered), from the plans row:
+   * what it drops to when its trial ends or its subscription lapses (ADR-014; null `max*`: no limit). null
+   * from older servers.
+   */
+  freeLimits: FreeLimits.nullable().default(null),
+  /** Whether a new subscription gets the founder price now (the rule checkout uses), and its prices. Closed from older servers. */
+  founderOffer: FounderOfferState.default({ open: false }),
 });
 export type BillingState = z.infer<typeof BillingState>;
 

@@ -1,3 +1,4 @@
+import type { NotSyncedReason } from "./plan-limit.js";
 import type { FileStatEntry } from "./stat-cache.js";
 import type { ClientFacts, IntentDecision, IntentState, Intent, JournalEntry, LocalCompareHash, LogicalPath, ObjectId, OtherSyncFacts, PhysicalPath, RevisionId } from "@nodra/sync-core";
 
@@ -57,4 +58,10 @@ export interface VaultState {
    * and the arrivals the user accepted. Facts of this replica, pruned at every transition (executor.ts).
    */
   readonly otherSync: OtherSyncFacts;
+  /**
+   * §12.6, §40.2: new files the server refused to create (PLAN_LIMIT_EXCEEDED with limit FILES, or
+   * QUOTA_EXCEEDED), in the order they were refused. A fact while true: pruned at every transition once
+   * the object is confirmed or its file is gone (plan-limit.ts `pruneNotSynced`).
+   */
+  readonly notSynced: ReadonlyMap<ObjectId, NotSyncedReason>;
 }

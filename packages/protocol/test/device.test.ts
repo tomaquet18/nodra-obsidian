@@ -213,6 +213,12 @@ describe("§22 getRootState's deviceActivity: what a client accepts from the ser
     expect(parsed.deviceActivity).toEqual([{ recipientId, lastActiveAt: 3_600_000, browser: null, os: null }]);
   });
 
+  it("§40.2 file limit and trial: an older server's answer without them reads as no limit, 0 files, no trial", () => {
+    expect(RootStateResponse.parse(base)).toMatchObject({ maxFiles: null, liveFiles: 0, trialEndsAt: null });
+    expect(RootStateResponse.parse({ ...base, maxFiles: 750, liveFiles: 751, trialEndsAt: 1_800_000_000_000 })).toMatchObject({ maxFiles: 750, liveFiles: 751, trialEndsAt: 1_800_000_000_000 });
+    expect(RootStateResponse.safeParse({ ...base, liveFiles: -1 }).success).toBe(false);
+  });
+
   it("a malformed list costs the activity only, never the whole getRootState", () => {
     const parsed = RootStateResponse.parse({ ...base, deviceActivity: [{ recipientId: "not an id", lastActiveAt: -1 }] });
     expect(parsed.deviceActivity).toEqual([]);

@@ -1,6 +1,6 @@
 import Dexie from "dexie";
 import { describe, expect, it, vi } from "vitest";
-import { type VaultStore, adoptReplica, closeVaultStore, initVault, loadVault, openVaultStore, persist, takeLeadership, SCHEMA_VERSION, TABLES } from "../src/store.js";
+import { type VaultStore, adoptReplica, closeVaultStore, initVault, loadVault, openVaultStore, persist, takeLeadership, SCHEMA_V6_STORES, SCHEMA_VERSION, TABLES } from "../src/store.js";
 import type { VaultState } from "../src/state.js";
 import { SECRET, SECRET_TEXT, deviceLocal, emptyVault, freshIdb, richVault } from "./fixtures.js";
 
@@ -65,6 +65,29 @@ describe("Dexie store (§20.1, §12.2 persistence table, §15, §20.2)", () => {
     const state = await loadVault(store, dlc);
     expect(state.fileStats).toEqual(new Map());
     expect(state.observations.get("o1")).toEqual({ kind: "PRESENT", logicalPath: "a.md", physicalPath: "a.md", hash: "h" });
+    closeVaultStore(store);
+  });
+
+  it("schema 7 upgrade: a version 6 vault (every table of that schema, with a rich state) opens with no not-synced files and keeps all its facts (§12.6, §40.2)", async () => {
+    // The rows a version 6 client wrote: a rich vault persisted, then every table of schema 6 copied into a
+    // database declared exactly as version 6 declared it (SCHEMA_V6_STORES).
+    const dlc = await deviceLocal();
+    const source = await started(freshIdb());
+    const rich = richVault(source.epoch);
+    await persist(source.store, dlc, { ...emptyVault(), leaderEpoch: source.epoch }, rich);
+    const v6Tables = Object.keys(SCHEMA_V6_STORES);
+    expect(v6Tables).not.toContain("notSynced");
+    const rowsOf = Object.fromEntries(await Promise.all(v6Tables.map(async (t) => [t, await source.store.db.table(t).toArray()] as const)));
+    closeVaultStore(source.store);
+    const idb = freshIdb();
+    const old = new Dexie("nodra:plugin:0001:vault-1", idb);
+    old.version(6).stores(SCHEMA_V6_STORES);
+    await old.open();
+    for (const t of v6Tables) await old.table(t).bulkPut(rowsOf[t]!);
+    old.close();
+    const store = await open(idb);
+    expect(store.db.verno).toBe(SCHEMA_VERSION);
+    expect(await loadVault(store, dlc)).toEqual({ ...rich, notSynced: new Map() });
     closeVaultStore(store);
   });
 

@@ -226,6 +226,17 @@ describe("§12.2 rules 14-15, §12.3: commit results", () => {
     expect(r.facts.remote.get("b")?.revisionId).toBe("rb9");
   });
 
+  it("PLAN_LIMIT_EXCEEDED (§12.6 v24) retires the entry like any rejection: no head in R, nothing blocked, the blobs queued for cleanup", () => {
+    const f0 = prepared();
+    const r = applyCommitResult(f0, "id0000", { kind: "REJECTED", code: "PLAN_LIMIT_EXCEEDED", heads: [], invalidObjects: null });
+    expect(r.ok).toBe(true);
+    expect(r.facts.outbox).toEqual([]);
+    expect(r.facts.attempts).toEqual([]);
+    expect(r.facts.cleanup.map((c) => c.blobId)).toEqual(["att1-a"]);
+    expect(r.facts.remote).toEqual(f0.remote);
+    expect(r.facts.blocked).toEqual([]);
+  });
+
   it("a second consecutive INVALID_BATCH on the same object and content blocks it (rule 8)", () => {
     const reject = (f: ClientFacts) =>
       applyCommitResult(f, f.outbox[0]!.mutationId, { kind: "REJECTED", code: "INVALID_BATCH", heads: [], invalidObjects: ["a"] }).facts;

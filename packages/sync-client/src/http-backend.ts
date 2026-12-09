@@ -12,6 +12,7 @@ import type { ManifestInput } from "./manifest.js";
 // later (ports.ts). Answers the runner cannot act on yet are therefore thrown as a SyncBackendError with
 // their code, so that nothing is retired or inferred from them (§12.6; packages/control-plane/NOTES.md, questions 88 and 98):
 //   VAULT_DELETING, VAULT_NOT_FOUND (except releaseUpload, whose port carries it), QUOTA_EXCEEDED,
+//   PLAN_LIMIT_EXCEEDED of a commit (as a PlanLimitError, which the runner treats as definitive, §12.6 v24),
 //   RATE_LIMITED, the auth refusals, UPLOAD_IN_PROGRESS, BLOB_CORRUPT_RETRYABLE and BAD_UPLOAD_LENGTH (after
 //   one immediate retry of the PUT, §12.6), and BAD_RESPONSE (a body that does not parse). UPLOAD_TIMEOUT
 //   is thrown as the port's UPLOAD_TIMEOUT. The runner decides the reaction to each code (retry.ts); a
@@ -33,6 +34,31 @@ export class SyncBackendError extends Error {
     super(code);
     this.name = "SyncBackendError";
   }
+}
+
+/**
+ * §12.6 v24, §40.2: the commit would create objects past the plan's file limit (PLAN_LIMIT_EXCEEDED with
+ * limit FILES). A definitive rejection, but one the sync-core CommitResult does not carry: the runner reads
+ * it from this error (runner.ts `commitRefusedForFiles`), retires the entry and keeps its new files local.
+ * `maxFiles` and `liveFiles` are the server's values at the refusal.
+ */
+export class PlanLimitError extends SyncBackendError {
+  readonly limit = "FILES";
+  constructor(
+    readonly maxFiles: number,
+    readonly liveFiles: number,
+  ) {
+    super("PLAN_LIMIT_EXCEEDED");
+  }
+}
+
+/** A PLAN_LIMIT_EXCEEDED (FILES) refusal of a commit, whatever wrapper or test double threw it. */
+export function planLimitOf(e: unknown): { readonly maxFiles: number; readonly liveFiles: number } | null {
+  if (typeof e !== "object" || e === null) return null;
+  const x = e as { name?: unknown; code?: unknown; limit?: unknown; maxFiles?: unknown; liveFiles?: unknown };
+  if (x.name !== "SyncBackendError" || x.code !== "PLAN_LIMIT_EXCEEDED" || x.limit !== "FILES") return null;
+  if (typeof x.maxFiles !== "number" || typeof x.liveFiles !== "number") return null;
+  return { maxFiles: x.maxFiles, liveFiles: x.liveFiles };
 }
 
 export interface HttpBackendOptions {
@@ -379,6 +405,8 @@ export function httpSyncBackend(o: HttpBackendOptions): SyncBackend {
       if (r.kind === "COMMITTED") {
         return { kind: "COMMITTED", revisions: r.revisions.map((x) => ({ objectId: x.objectId, revisionId: x.revisionId, sequence: x.sequence, createdSequence: x.createdSequence })) };
       }
+      // §12.6 v24: definitive, but not a sync-core CommitResult (PlanLimitError).
+      if (r.code === "PLAN_LIMIT_EXCEEDED") throw new PlanLimitError(r.maxFiles, r.liveFiles);
       // VAULT_DELETING and QUOTA_EXCEEDED keep the outbox (§12.6): not definitive rejections.
       if (!("heads" in r) || r.code === "QUOTA_EXCEEDED") throw new SyncBackendError(r.code, undefined, r.retryAfterHeader);
       const heads: Array<{ objectId: string; head: RemoteEntry }> = [];

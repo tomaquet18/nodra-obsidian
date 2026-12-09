@@ -8,6 +8,7 @@ import {
   type PendingRecovery,
   type SecurityAlert,
   type SyncController,
+  type SyncStatus,
   createVaultFromPlugin,
   disconnectPlugin,
   resetPluginVaultData,
@@ -35,6 +36,7 @@ import {
   type Protection,
   ACCOUNT_NOT_SET_UP,
   OTHER_SYNC_MANUAL_STEPS,
+  UPGRADE_URL,
   WEB_URL,
   disconnectConfirmation,
   resetConfirmation,
@@ -45,6 +47,7 @@ import {
   statusBarTitle,
 } from "./panel.js";
 import { type PanelActions, NodraPanelView, VIEW_TYPE_NODRA } from "./panel-view.js";
+import { UPGRADE_LABEL, planNotices, planView } from "./plan-text.js";
 import { type PluginSettings, DEFAULT_SETTINGS, apiFetch, loadSettings } from "./settings.js";
 import { PUBLISHED_KEY, attachmentFolderSetting, publishVaultSettings } from "./vault-settings.js";
 
@@ -143,6 +146,7 @@ export default class NodraPlugin extends Plugin {
     turnOffObsidianSync: () => void this.turnOffObsidianSync(),
     resumeAfterOtherTool: () => this.controller?.acknowledgeOtherSyncTool(),
     openWeb: () => void window.open(WEB_URL),
+    upgrade: () => void window.open(UPGRADE_URL),
   };
 
   override async onload(): Promise<void> {
@@ -257,7 +261,9 @@ export default class NodraPlugin extends Plugin {
   }
 
   private facts(): PanelFacts {
-    return { phase: this.phase, email: this.email, protection: this.protection, busy: this.busy, problem: this.problem, online: navigator.onLine, lastSyncedAt: this.lastSyncedAt, now: Date.now() };
+    // The account's free plan's limits as GET /v1/billing served them (the trial's day-10 message, ADR-014).
+    const freeLimits = this.phase.kind === "syncing" ? (this.phase.status.usage?.freeLimits ?? null) : null;
+    return { phase: this.phase, email: this.email, protection: this.protection, busy: this.busy, problem: this.problem, online: navigator.onLine, lastSyncedAt: this.lastSyncedAt, now: Date.now(), freeLimits };
   }
 
   /** §3.7: this vault's id, the `vault` of the callback URL (Obsidian URI: name or id). */
@@ -284,6 +290,32 @@ export default class NodraPlugin extends Plugin {
     const s = phase.kind === "syncing" ? phase.status : null;
     if (s !== null && s.kind === "idle" && s.code === undefined && s.detail === undefined) this.lastSyncedAt = Date.now();
     this.changed();
+  }
+
+  /**
+   * §12.6 v24, S8: the upgrade notice once per new file not synced, and the trial's day-10 / day-12 message
+   * once each; what was told is kept in this vault's local storage on this device (plan-text.ts).
+   */
+  private planNotices(status: SyncStatus): void {
+    const store = { load: (key: string): unknown => this.app.loadLocalStorage(key), save: (key: string, value: unknown) => this.app.saveLocalStorage(key, value) };
+    for (const message of planNotices({ usage: status.usage, notSynced: status.notSynced, now: Date.now(), store })) {
+      const notice = new Notice(`Nodra: ${message}`, 0);
+      notice.messageEl.createEl("button", { text: UPGRADE_LABEL }).addEventListener("click", (event) => {
+        event.stopPropagation();
+        notice.hide();
+        this.panelActions.upgrade();
+      });
+    }
+  }
+
+  /** The plan as the settings tab shows it: the controller's last status, or null before sync runs. */
+  planSummary(): ReturnType<typeof planView> {
+    const s = this.controller?.status();
+    return s === undefined ? null : planView({ usage: s.usage, notSynced: s.notSynced, now: Date.now() });
+  }
+
+  openUpgrade(): void {
+    this.panelActions.upgrade();
   }
 
   /** This installation's login as a new session (login.ts); null when signed out, or unreadable (shown). */
@@ -359,6 +391,7 @@ export default class NodraPlugin extends Plugin {
       installationId,
       onStatus: (status) => {
         this.setPhase({ kind: "syncing", status });
+        this.planNotices(status);
         // §18.3, §35.8: revoked; told once per start, and the panel offers to connect again.
         if (status.reenroll && !offered) {
           offered = true;
@@ -893,6 +926,13 @@ class NodraSettingTab extends PluginSettingTab {
       .setName("Use the Nodra panel")
       .setDesc("Sign in, connect this vault, and see and control sync from the Nodra panel in the right sidebar: the Nodra button in the ribbon, or the status bar item.")
       .addButton((b) => b.setButtonText("Open the Nodra panel").setCta().onClick(() => void this.plugin.openPanel()));
+    const plan = this.plugin.planSummary();
+    if (plan !== null) {
+      // §40.2: the usage from the served limits (ADR-014), the trial's days left, and what is not synced.
+      const desc = [plan.usage, plan.trial, plan.notSyncedText].filter((x) => x !== null).join(" · ");
+      const row = new Setting(containerEl).setName("Plan usage").setDesc(desc);
+      if (plan.upgrade) row.addButton((b) => b.setButtonText(UPGRADE_LABEL).setCta().onClick(() => this.plugin.openUpgrade()));
+    }
     const { vaultId } = this.plugin.settings;
     new Setting(containerEl)
       .setName("Nodra vault")

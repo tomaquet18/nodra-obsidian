@@ -47,3 +47,35 @@
   color: var(--text-error);
   font-size: var(--font-ui-small);
 }
+
+.nodra-panel-usage {
+  font-size: var(--font-ui-small);
+}
+
+.nodra-panel-trial {
+  font-size: var(--font-ui-small);
+}
+
+.nodra-panel-not-synced {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  font-size: var(--font-ui-small);
+}
+
+.nodra-panel-not-synced li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+}
+
+.nodra-panel-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nodra-panel-not-synced-marker {
+  flex-shrink: 0;
+  color: var(--color-orange);
+}

@@ -58,6 +58,7 @@ describe("round trips", () => {
     ["committed", CommitResponse, { kind: "COMMITTED", revisions: [{ objectId: id(4), revisionId: id(5), sequence: 3, createdSequence: 1, contentFingerprint: hex }] }],
     ["committed rebuilt", CommitResponse, { kind: "COMMITTED", reconstructed: true, revisions: [{ objectId: id(4), revisionId: id(5), sequence: 3, createdSequence: 1 }] }],
     ["vault deleting", CommitResponse, { kind: "REJECTED", code: "VAULT_DELETING" }],
+    ["file limit (§40.2)", CommitResponse, { kind: "REJECTED", code: "PLAN_LIMIT_EXCEEDED", limit: "FILES", maxFiles: 750, liveFiles: 750 }],
     [
       "conflict",
       CommitResponse,
@@ -147,6 +148,8 @@ describe("responses a client must refuse", () => {
     ["a COMMITTED revision without sequence", CommitResponse, { kind: "COMMITTED", revisions: [{ objectId: id(4), revisionId: id(5), createdSequence: 1 }] }],
     ["a REJECTED CONFLICT without heads", CommitResponse, { kind: "REJECTED", code: "CONFLICT" }],
     ["an unknown commit code", CommitResponse, { kind: "REJECTED", code: "MAYBE", heads: [], blobs: [], invalid: null }],
+    ["a PLAN_LIMIT_EXCEEDED without its limit", CommitResponse, { kind: "REJECTED", code: "PLAN_LIMIT_EXCEEDED", maxFiles: 750, liveFiles: 750 }],
+    ["a PLAN_LIMIT_EXCEEDED of another limit", CommitResponse, { kind: "REJECTED", code: "PLAN_LIMIT_EXCEEDED", limit: "BYTES", maxFiles: 750, liveFiles: 750 }],
     ["an event of an unknown type", ListEventsResponse, { kind: "PAGE", events: [{ sequence: 1, eventType: "OTHER", batchIndex: 0, batchSize: 1 }] }],
     ["a REVISION event without its manifest", ListEventsResponse, { kind: "PAGE", events: [{ sequence: 1, eventType: "REVISION", objectId: id(4), revisionId: id(5), deleted: false, createdSequence: 1, mutationId: id(3), batchIndex: 0, batchSize: 1 }] }],
     ["an unknown release answer", ReleaseResponse, { result: "MAYBE" }],

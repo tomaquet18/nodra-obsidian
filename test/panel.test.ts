@@ -88,6 +88,7 @@ describe("connected", () => {
       lastSynced: "5 minutes ago",
       note: null,
       resetting: false,
+      plan: null,
     });
   });
   it("syncing", () => {

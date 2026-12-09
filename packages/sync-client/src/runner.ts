@@ -8,6 +8,7 @@ import {
   type LocalCompareHashOrAbsent,
   type LocalEntry,
   type ObjectId,
+  type OutboxEntry,
   type OutboxStep,
   type PhysicalPath,
   type PlanInput,
@@ -53,7 +54,9 @@ import {
 import { decodeText, mergeContent } from "./content.js";
 import type { ManifestInput } from "./manifest.js";
 import { type Shell, commit, deleteEntry, importRecovery, listAll, readIfExists, renameEntry, replayOpenEntry, runEntry, writeEntry } from "./executor.js";
+import { planLimitOf } from "./http-backend.js";
 import { type LeaderMessage, processNextIntent } from "./intents.js";
+import { type FileRoom, creationsOf, heldCreations, isCreation, markNotSynced, roomAfterCommit } from "./plan-limit.js";
 import { type BlobCrypto, type Stat, type SyncBackend, UPLOAD_TIMEOUT } from "./ports.js";
 import { CONDITION_CODES, type Hold, type HoldScope, SERVER_TIMED_CODES, failureOf, reactionTo } from "./retry.js";
 import { type FileStatEntry, OBSERVED_BYTES_BUDGET, cachedHash, displacedPairs, statEntry } from "./stat-cache.js";
@@ -113,6 +116,13 @@ export interface Client {
     readonly countedRenames: Set<string>;
     /** local_compare_hash of the empty content (exempt from the content rule), once computed. */
     emptyHash: LocalCompareHash | null;
+    /**
+     * The account's file room (plan-limit.ts): getRootState's `max_files` and `live_files` (the controller
+     * sets them per leadership and when it reads them again), or a PLAN_LIMIT_EXCEEDED answer's, moved by
+     * this replica's own confirmed creations and deletes. null: unknown, so no refused creation is proposed
+     * again. Not persisted: a new instance reads getRootState again (one request per start).
+     */
+    files: FileRoom | null;
   };
   /** Diagnostics for tests and the panel (merges, conflict copies, cancelled operations...). */
   readonly log?: (event: { readonly kind: string; readonly objectId?: ObjectId; readonly detail?: string }) => void;
@@ -153,7 +163,7 @@ export class OtherSyncToolError extends Error {
 }
 
 export function newMemory(): Client["memory"] {
-  return { putDone: new Set(), pruned: new Set(), scanned: false, untracked: [], turn: 0, intentHint: true, lastSweep: null, observed: new Map(), holds: { all: null, writes: null, nonDeletes: null }, failures: new Map(), projectionRenameArrivals: 0, countedRenames: new Set(), emptyHash: null };
+  return { putDone: new Set(), pruned: new Set(), scanned: false, untracked: [], turn: 0, intentHint: true, lastSweep: null, observed: new Map(), holds: { all: null, writes: null, nonDeletes: null }, failures: new Map(), projectionRenameArrivals: 0, countedRenames: new Set(), emptyHash: null, files: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -502,7 +512,11 @@ export async function tick(c: Client): Promise<boolean> {
   if (step && c.memory.turn++ % 2 === 0) await runOutboxStep(c, step);
   else {
     const input = planInput(c, c.shell.state);
-    const actions = plan(input);
+    // §12.6 v24: creations the server refused for the file limit wait for room (plan-limit.ts).
+    const planned = plan(input);
+    const uploads = new Set(planned.flatMap((a) => (a.kind === "upload" ? [a.objectId] : [])));
+    const waiting = heldCreations(c.shell.state.notSynced, c.memory.files, uploads);
+    const actions = planned.filter((a) => !(a.kind === "upload" && waiting.has(a.objectId)));
     const first = actions[0];
     if (first?.kind === "upload") await enqueue(c, input, actions.filter((a): a is Extract<Action, { kind: "upload" }> => a.kind === "upload"));
     else if (first?.kind === "forgetUnconfirmedCreate") await forgetAll(c, actions);
@@ -510,7 +524,41 @@ export async function tick(c: Client): Promise<boolean> {
     else if (step) await runOutboxStep(c, step);
     else busy = false;
   }
+  await markQuotaWaiting(c);
   return busy || received;
+}
+
+/**
+ * §12.6 QUOTA_EXCEEDED keeps the outbox and waits for space (retry.ts). Meanwhile the new files of the
+ * entries that wait are marked "not synced" (plan-limit.ts), once; the mark goes when they commit.
+ */
+async function markQuotaWaiting(c: Client): Promise<void> {
+  const quota = [c.memory.holds.nonDeletes, c.memory.holds.writes].some((h) => h?.code === "QUOTA_EXCEEDED" && c.now() < h.until);
+  if (!quota) return;
+  const s = c.shell.state;
+  const waiting = s.facts.outbox.filter((e) => !isDeleteOnly(e)).flatMap((e) => e.objects.filter((o) => isCreation(o) && !s.notSynced.has(o.objectId)));
+  if (waiting.length === 0) return;
+  await commit(c.shell, { ...s, notSynced: markNotSynced(s.notSynced, waiting.map((o) => o.objectId), "QUOTA") });
+  for (const o of waiting) if (c.shell.state.notSynced.has(o.objectId)) c.log?.({ kind: "not-synced", objectId: o.objectId, detail: `QUOTA ${o.path}` });
+}
+
+/**
+ * §12.6 v24: PLAN_LIMIT_EXCEEDED (limit FILES) is a definitive rejection. The entry is retired, its new
+ * files stay local and are marked "not synced" (a persisted fact), and the room the answer reports
+ * replaces the known one, so the planner proposes them again only when it grows (plan-limit.ts). The
+ * entry's edits, renames and deletes are planned again into a new entry (sync-core retires it, recording
+ * nothing in R).
+ */
+async function commitRefusedForFiles(c: Client, e: OutboxEntry, room: FileRoom): Promise<void> {
+  c.memory.files = room;
+  const s = c.shell.state;
+  const retired = applyCommitResult(s.facts, e.mutationId, { kind: "REJECTED", code: "PLAN_LIMIT_EXCEEDED", heads: [], invalidObjects: null });
+  const before = s.notSynced;
+  await commit(c.shell, { ...s, facts: retired.facts, notSynced: markNotSynced(before, creationsOf(e), "FILES") });
+  c.log?.({ kind: "rejected:PLAN_LIMIT_EXCEEDED", detail: `${room.liveFiles}/${room.maxFiles ?? "-"}` });
+  for (const o of e.objects) {
+    if (isCreation(o) && before.get(o.objectId) !== "FILES" && c.shell.state.notSynced.has(o.objectId)) c.log?.({ kind: "not-synced", objectId: o.objectId, detail: `FILES ${o.path}` });
+  }
 }
 
 async function setFacts(c: Client, facts: ClientFacts, hashes?: ReadonlyMap<RevisionId, LocalCompareHash>): Promise<void> {
@@ -823,6 +871,8 @@ async function runOutboxStep(c: Client, step: OutboxStep): Promise<void> {
       const e = entryOf(step.mutationId);
       const attempt = attemptOf(step.mutationId);
       await setFacts(c, markCommitSent(f(), step.mutationId)); // persisted before the request leaves
+      // §12.6 v24: a PLAN_LIMIT_EXCEEDED (FILES) of an entry that creates objects is an answer, not a failure.
+      const refused: { room: FileRoom | null } = { room: null };
       const result: CommitResult | null = await call(
         c,
         "commitMutation",
@@ -838,15 +888,22 @@ async function runOutboxStep(c: Client, step: OutboxStep): Promise<void> {
               manifestBlobId: attempt.blobs.find((b) => b.objectId === o.objectId && b.kind === "MANIFEST")!.blobId,
               contentBlobId: attempt.blobs.find((b) => b.objectId === o.objectId && b.kind === "CONTENT")?.blobId ?? null,
             })),
+          }).catch((error: unknown): null => {
+            const limit = planLimitOf(error);
+            if (limit === null || creationsOf(e).length === 0) throw error;
+            refused.room = limit;
+            return null;
           }),
         undefined,
         deletesOnly,
       );
+      if (refused.room !== null) return commitRefusedForFiles(c, e, refused.room);
       if (result === null) return;
       const applied = applyCommitResult(f(), step.mutationId, result, c.now());
       if (!applied.ok) throw new Error(`stored result of ${step.mutationId} does not match the outbox`);
       let hashes = c.shell.state.hashes;
       if (result.kind === "COMMITTED") {
+        c.memory.files = roomAfterCommit(c.memory.files, e);
         hashes = new Map(hashes);
         for (const o of e.objects) if (o.localCompareHash !== null) (hashes as Map<RevisionId, LocalCompareHash>).set(o.revisionId, o.localCompareHash);
       }

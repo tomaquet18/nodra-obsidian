@@ -84,26 +84,38 @@ export function fakeLocks(): LockManagerPort & { holderOf(name: string): string 
 }
 
 /**
- * BroadcastChannel: a message goes to every OTHER port of the same name. Delivery is explicit
- * (`flush`), so tests choose when, and can lose, duplicate or reorder messages.
+ * BroadcastChannel: a message goes to every OTHER open port, as a browser delivers it to every other
+ * BroadcastChannel object of the same name, those of the sender's own tab included. Delivery is explicit
+ * (`flush`), so tests choose when, and can lose, duplicate or reorder messages. `id` only names the port.
  */
 export function channelHub() {
   type Listener = (event: { readonly data: unknown }) => void;
-  const ports = new Map<string, Set<Listener>>();
-  const queue: Array<{ from: string; data: unknown }> = [];
+  // Every open port. A tab opens several (the page's, and one per leadership), like several BroadcastChannel
+  // objects in one tab: each keeps its own listeners, whatever its id.
+  type Port = { readonly id: string; readonly listeners: Set<Listener> };
+  const ports: Port[] = [];
+  const queue: Array<{ from: Port; data: unknown }> = [];
   const sent: unknown[] = [];
   const hub = {
     sent,
-    open(id: string): ChannelPort {
-      const listeners = new Set<Listener>();
-      ports.set(id, listeners);
+    open(id: string): ChannelPort & { close(): void } {
+      const port: Port = { id, listeners: new Set<Listener>() };
+      ports.push(port);
+      let closed = false;
       return {
         postMessage: (data) => {
+          if (closed) return;
           sent.push(data);
-          queue.push({ from: id, data: JSON.parse(JSON.stringify(data)) });
+          queue.push({ from: port, data: JSON.parse(JSON.stringify(data)) });
         },
-        addEventListener: (_t, l) => listeners.add(l),
-        removeEventListener: (_t, l) => listeners.delete(l),
+        addEventListener: (_t, l) => port.listeners.add(l),
+        removeEventListener: (_t, l) => port.listeners.delete(l),
+        // A closed BroadcastChannel neither sends nor receives.
+        close: () => {
+          closed = true;
+          const i = ports.indexOf(port);
+          if (i >= 0) ports.splice(i, 1);
+        },
       };
     },
     /** Delivers what is queued; `lose` drops, `duplicate` delivers twice, `reverse` delivers in reverse order. */
@@ -113,7 +125,7 @@ export function channelHub() {
       for (const m of batch) {
         if (opts.lose?.(m.data)) continue;
         for (let k = 0; k < (opts.duplicate ? 2 : 1); k++) {
-          for (const [id, ls] of ports) if (id !== m.from) for (const l of ls) l({ data: m.data });
+          for (const port of [...ports]) if (port !== m.from) for (const l of port.listeners) l({ data: m.data });
         }
       }
       return batch.length;

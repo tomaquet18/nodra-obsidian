@@ -1,6 +1,6 @@
 import { routes } from "@nodra/protocol";
 import { describe, expect, it } from "vitest";
-import { type BlobOpener, SyncBackendError, httpSyncBackend } from "../src/http-backend.js";
+import { type BlobOpener, PlanLimitError, SyncBackendError, httpSyncBackend, planLimitOf } from "../src/http-backend.js";
 import { UPLOAD_TIMEOUT } from "../src/ports.js";
 import { devManifestCodec } from "../src/dev-crypto.js";
 import { utf8 } from "./support/bytes.js";
@@ -498,6 +498,15 @@ describe("answers the runner cannot act on are thrown as typed errors (outcome k
     ["a gateway page that is not JSON", { [`GET ${routes.vaultState(V)}`]: [502, "<html>bad gateway</html>"] }, (b) => b.getVaultState(), "BAD_RESPONSE"],
   ])("%s", async (_, table, op, code) => {
     expect((await rejected(op(backendOver(scripted(table))))).code).toBe(code);
+  });
+
+  it("commit PLAN_LIMIT_EXCEEDED (FILES): a PlanLimitError carrying the server's max_files and live_files (§12.6 v24)", async () => {
+    const server = scripted({ [`POST ${routes.commitMutation(V)}`]: [200, { kind: "REJECTED", code: "PLAN_LIMIT_EXCEEDED", limit: "FILES", maxFiles: 750, liveFiles: 750 }] });
+    const e = await rejected(backendOver(server).commitMutation({ mutationId: id(8), epochId: E, revisions: [] }));
+    expect(e).toBeInstanceOf(PlanLimitError);
+    expect(e.code).toBe("PLAN_LIMIT_EXCEEDED");
+    expect(planLimitOf(e)).toEqual({ maxFiles: 750, liveFiles: 750 });
+    expect(planLimitOf(new SyncBackendError("QUOTA_EXCEEDED"))).toBeNull();
   });
 
   it.each(["BLOB_CORRUPT_RETRYABLE", "BAD_UPLOAD_LENGTH"])("PUT %s: re-sent once at once with the same blob_id (§12.6); a second one is thrown", async (code) => {

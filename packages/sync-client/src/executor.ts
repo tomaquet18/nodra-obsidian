@@ -21,6 +21,7 @@ import {
   tmpPath,
   viewFingerprint,
 } from "@nodra/sync-core";
+import { pruneNotSynced } from "./plan-limit.js";
 import type { DeviceLocalCrypto, FileSystem, LocalCompareHasher } from "./ports.js";
 import { isQueueClosed } from "./queue.js";
 import type { ClientJournalEntry, IntentRef, Observation, VaultState } from "./state.js";
@@ -99,7 +100,7 @@ function withPrunedOtherSync(next: VaultState): VaultState {
  * names the intent this transition applied, for the diagnostics only.
  */
 export async function commit(shell: Shell, next: VaultState, appliedIntent?: { readonly intentId: string; readonly target: ObjectId }): Promise<void> {
-  const { state, changed } = withLocalVersions(shell.state, withPrunedOtherSync(next));
+  const { state, changed } = withLocalVersions(shell.state, pruneNotSynced(withPrunedOtherSync(next)));
   await persist(shell.store, shell.dlc, shell.state, state);
   shell.state = state;
   for (const objectId of changed) shell.log?.({ kind: "local-change", objectId, detail: appliedIntent?.target === objectId ? appliedIntent.intentId : "" });

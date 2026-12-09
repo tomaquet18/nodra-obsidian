@@ -31,3 +31,4 @@ export * from "./recovery.js";
 export * from "./reencrypt.js";
 export * from "./protection.js";
 export * from "./rebase.js";
+export * from "./plan-limit.js";

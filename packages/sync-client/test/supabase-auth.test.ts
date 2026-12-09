@@ -251,6 +251,58 @@ describe("supabaseAuth", () => {
       await auth.signInWithPassword(EMAIL, PASSWORD);
     });
 
+    it("the sign-up code (paid-signup-flow S3): verifySignUpCode with the email and the 6 digits confirms it and signs this client in", async () => {
+      const { auth, gotrue } = client();
+      gotrue.confirmEmail = true;
+      await auth.signUp(EMAIL, PASSWORD);
+      const code = gotrue.emails.find((m) => m.kind === "confirmation")!.code!;
+      expect(code).toMatch(/^\d{6}$/);
+      await auth.verifySignUpCode(EMAIL, code);
+      expect(await auth.email()).toBe(EMAIL);
+      expect(gotrue.users().find((u) => u.email === EMAIL)?.confirmed).toBe(true);
+      expect(gotrue.requests.filter((r) => r.startsWith("POST /auth/v1/verify"))).toHaveLength(1);
+    });
+
+    it("a wrong, used or other email's code is EMAIL_LINK_INVALID, never signs in, and the error repeats no code", async () => {
+      const { auth, gotrue } = client();
+      gotrue.confirmEmail = true;
+      await auth.signUp(EMAIL, PASSWORD);
+      const code = gotrue.emails.find((m) => m.kind === "confirmation")!.code!;
+      const wrong = code === "000000" ? "111111" : "000000";
+      const e = await failure(auth.verifySignUpCode(EMAIL, wrong));
+      expect(e).toMatchObject({ code: "EMAIL_LINK_INVALID" });
+      secretFree(e, [wrong, code]);
+      await expect(auth.verifySignUpCode("bob@example.test", code)).rejects.toMatchObject({ code: "EMAIL_LINK_INVALID" });
+      await expect(auth.accessToken()).rejects.toMatchObject({ code: "NOT_SIGNED_IN" });
+      await auth.verifySignUpCode(EMAIL, code);
+      await auth.signOut();
+      await expect(auth.verifySignUpCode(EMAIL, code)).rejects.toMatchObject({ code: "EMAIL_LINK_INVALID" });
+    });
+
+    it("resendSignUpCode sends a new code (the old one stops working), with its CAPTCHA token; RATE_LIMITED, UNREACHABLE", async () => {
+      const { auth, gotrue } = client();
+      gotrue.confirmEmail = true;
+      await auth.signUp(EMAIL, PASSWORD);
+      const first = gotrue.emails.at(-1)!.code!;
+      gotrue.captcha = true;
+      await expect(auth.resendSignUpCode(EMAIL, "")).rejects.toMatchObject({ code: "CAPTCHA_FAILED" });
+      await auth.resendSignUpCode(EMAIL, "token-r");
+      expect(gotrue.captchaTokens).toEqual(["token-r"]);
+      expect(gotrue.requests.at(-1)).toBe("POST /auth/v1/resend");
+      const second = gotrue.emails.at(-1)!.code!;
+      expect(second).not.toBe(first);
+      await expect(auth.verifySignUpCode(EMAIL, first)).rejects.toMatchObject({ code: "EMAIL_LINK_INVALID" });
+      gotrue.rateLimited = true;
+      await expect(auth.resendSignUpCode(EMAIL, "token-s")).rejects.toMatchObject({ code: "RATE_LIMITED" });
+      gotrue.rateLimited = false;
+      gotrue.down = true;
+      await expect(auth.resendSignUpCode(EMAIL, "token-t")).rejects.toMatchObject({ code: "UNREACHABLE" });
+      await expect(auth.verifySignUpCode(EMAIL, second)).rejects.toMatchObject({ code: "UNREACHABLE" });
+      gotrue.down = false;
+      await auth.verifySignUpCode(EMAIL, second);
+      expect(await auth.email()).toBe(EMAIL);
+    });
+
     it("updatePassword: WEAK_PASSWORD, SAME_PASSWORD, NOT_SIGNED_IN without a session; no error repeats a password or the token", async () => {
       const { auth } = client();
       await expect(auth.updatePassword("another long password")).rejects.toMatchObject({ code: "NOT_SIGNED_IN" });

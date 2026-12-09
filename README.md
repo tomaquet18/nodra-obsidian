@@ -1,188 +1,73 @@
 # Nodra for Obsidian
 
-Encrypted sync for your Obsidian vaults with a [Nodra](https://app.nodranotes.com) account, with access
-from any browser. Notes and attachments are encrypted on your device before they leave it. Turn on
-Private mode and the sync is end-to-end encrypted. In Managed mode, the default, Nodra keeps an escrow of
-your account key so it can help you recover access (see below).
+Open your vault in any browser (a work PC, a Chromebook, a borrowed laptop) and keep it in two-way encrypted sync with your devices. Free plan, no credit card.
 
-> **Beta.** Nodra is in beta. Keep a backup of any vault you sync with it.
+![Your vault open in Nodra Web, in the browser](docs/nodra-web.png)
 
-## Requirements
+> **Requires a Nodra account.** Nodra is a hosted service with a free plan and optional paid plans. The plugin sends your vault, encrypted, to Nodra's servers. Nodra is in **beta**: keep a backup of any vault you sync.
 
-- **A Nodra account.** Create it at [app.nodranotes.com](https://app.nodranotes.com). The plugin
-  signs in to an existing account; it does not create accounts.
-- **Obsidian desktop** 1.11.4 or later (Windows, macOS, Linux). Mobile is not supported yet.
+## Get started in 3 steps
 
-## Plans and payments
+1. **Create a free account** at [app.nodranotes.com](https://app.nodranotes.com) and choose Managed or Private mode.
+2. **Install and enable Nodra** from Settings → Community plugins → Browse. The Nodra panel opens in the right sidebar.
+3. **Sign in with your browser**, then click **Connect this vault**.
 
-Nodra is a service with a free plan: 1 vault, 500 MB, 2 plugin installations and 7 days of version history.
-Paid plans (Pro, Max) add storage, vaults, unlimited plugin installations and longer history; see
-[nodranotes.com/#pricing](https://nodranotes.com/#pricing). Payments are handled on nodranotes.com through
-Stripe; the plugin never asks for payment details.
+That's it. Sync runs in the background, and your vault is now at [app.nodranotes.com](https://app.nodranotes.com) from any browser. To add another computer, install the plugin there and connect it to the same Nodra vault.
 
-## Getting started
+## What you get
 
-Everything is done from the **Nodra panel** in the right sidebar; no command is needed.
+- **Your vault in any browser.** Read and edit your notes where you can't install Obsidian.
+- **Two-way sync** between your desktops and the web, attachments included. Non-overlapping edits are merged; real conflicts become a conflict copy, never conflict markers in your note.
+- **Encryption on your device** before anything is uploaded.
+- **Version history** kept on Nodra's servers: 7 days on Free, 90 on Pro, 365 on Max.
+- **Device management**: see every connected device and revoke any of them.
+- **Personal and work use** allowed on every plan.
 
-1. Create your account at [app.nodranotes.com](https://app.nodranotes.com), and finish its setup there
-   (choose how your account is protected): the plugin connects only to an account that is set up.
-2. Install and enable the plugin (Settings → Community plugins). The Nodra panel opens by itself the
-   first time. Later, open it with the **Nodra** button in the left ribbon or by clicking the Nodra
-   item in the status bar.
-3. **Sign in** in the panel with **Sign in with your browser**. The plugin opens Nodra Web in your web
-   browser: sign in there the way you always do (email and password, or GitHub; the plugin never sees
-   your password), then **Allow** "Nodra for Obsidian". For your safety, Nodra Web asks you to sign in
-   again first if your last sign-in there is more than 5 minutes old. The browser then sends you back to
-   Obsidian (it may ask to open Obsidian) and the panel signs in by itself. While it waits, the panel
-   offers **Cancel**; after 10 minutes it stops waiting. **Deny** in the browser signs nothing in.
-   With several vaults open, start from the vault you want to sign in, and keep it the last Obsidian
-   window you used: the browser's answer goes to one window, and only the vault that started the sign-in
-   accepts it; any other says "This sign-in link is not for this vault or has expired", and nothing
-   changes (try again from the right window). On Linux the browser can only send you back if Obsidian is
-   registered for `obsidian://` links (Obsidian's own setup does this; some installs, such as an AppImage
-   without a desktop entry, do not).
-4. Click **Connect this vault**. On a Managed account your sign-in is enough; on a Private account the
-   panel asks for your Encryption Password and the Account Secret Key from your Setup Kit, used for this
-   one step and never stored. If your account has several Nodra vaults, the panel asks which one this
-   Obsidian vault syncs to (chosen once).
+## Managed or Private: you choose
 
-Sync then runs in the background. The panel shows **Synced**, **Syncing…**, **Paused**, **Offline** or
-**Needs attention**, and when it last synced, with **Sync now** and **Pause** / **Resume**. When something
-needs you (storage full, signed out, the vault's access revoked…), the panel says what happened in plain
-words and offers the one action that fixes it. Its account section shows your email and whether the
-account is Managed or Private, and has **Manage devices** (list and revoke), **Create vault** (for another
-Obsidian vault), **Can't unlock your account?** (recovery, Managed accounts) and **Sign out**. Signing out
-stops sync; signing in again resumes it without connecting again. If sync stays stuck, **Reset local sync data**
-(after a confirmation) deletes this device's local sync data for the vault and rebuilds it from your notes and
-from Nodra; your notes are not touched and the device stays connected.
+| | **Managed** (default) | **Private** |
+|---|---|---|
+| Encryption | On your device, in transit and at rest | On your device; only you hold the keys |
+| New device | Your sign-in is enough | Sign-in + Encryption Password + Account Secret Key |
+| Forgot your password | Nodra can help you recover your account | Only your Recovery Kit can; Nodra cannot |
+| Can Nodra read your notes? | Technically yes: Nodra holds a recovery escrow of your key | No |
 
-The commands (**Nodra: Open panel**, **Nodra: Sync now**, **Nodra: Pause or resume sync**, **Nodra: Manage
-devices**, **Nodra: Create a new vault**, **Nodra: Recover the account**, **Nodra: Sign out**…) are shortcuts for
-the same actions.
+Private mode is end-to-end encrypted.
 
-Every file of the vault is synced, attachments included. Hidden files and the `.obsidian` folder are
-not. Concurrent edits of one note are merged when they do not overlap; otherwise a conflict copy
-appears next to the note, and your file never gets conflict markers.
+## Plans
 
-## Nodra must be the only sync on the vault folder
+| | **Free** | **Pro** | **Max** |
+|---|---|---|---|
+| Price | €0, forever | €5.99/month or €58.99/year | €11.99/month or €118.99/year |
+| Storage | 500 MB | 10 GB | 100 GB |
+| Vaults | 1 | 10 | unlimited |
+| Plugin installations | 2 | unlimited | unlimited |
+| Version history | 7 days | 90 days | 365 days |
 
-Do not sync the same vault folder with Nodra and another tool (Obsidian Sync, iCloud Drive, Dropbox,
-OneDrive, Syncthing, a Git plugin that commits on its own…): Nodra would take the other tool's copies for
-your edits and create duplicates and conflicts. To use a vault on several devices, install Nodra on each
-one.
+Euro prices include VAT; outside the eurozone, prices are in US dollars plus tax. Full details at [nodranotes.com/#pricing](https://nodranotes.com/#pricing). Payments are handled in Nodra Web through Stripe; the plugin never asks for payment details.
 
-Every time sync starts, the plugin looks for known signs of another tool, locally and without sending
-anything:
+## Before you start
 
-- Obsidian's core **Sync** plugin turned on in this vault;
-- a `.stfolder` (Syncthing) or `.dropbox` marker in the vault folder;
-- a `.git` folder with the **Obsidian Git** plugin enabled and set to commit, push or pull automatically;
-- the vault folder inside iCloud Drive (`Mobile Documents`), a `Dropbox` folder or a `OneDrive` folder.
+- **Desktop only** for now (Windows, macOS, Linux), Obsidian 1.11.4 or later. On a phone, use Nodra Web in your browser.
+- **Use Nodra as the only sync tool on the vault folder.** Running it next to Obsidian Sync, iCloud Drive, Dropbox, OneDrive, Syncthing or an auto-committing Git plugin creates duplicates. Nodra checks for these locally each time sync starts and pauses until you sort it out.
+- Hidden files and the `.obsidian` folder are not synced.
 
-If it finds one, sync does not start and the panel says what it found. Remove it and select **Try
-again**, or select **This folder is not synced another way** and confirm. For Obsidian Sync the panel
-also offers **Turn off Obsidian Sync for this vault**, which turns it off only when you select it (or tells
-you where to do it yourself). Your confirmation is remembered on this device for this vault, outside the
-vault folder; the plugin asks again if it finds a new sign, and forgets a confirmation once its sign is
-gone.
-
-While syncing, the plugin also notices another tool at work even without a known sign: if a change made
-on another device is already in this vault folder before Nodra brings it (a note with exactly that
-content, or files moved exactly the way the other device moved them, three times in a row), sync pauses
-and sends nothing. The panel shows **Another tool seems to be syncing this folder** with the notes
-concerned. Turn off the other tool for this folder, then select **I removed the other tool, resume**:
-those changes are taken as they are, and the check goes on watching. Until you do, the pause stays, also
-after restarting Obsidian. A note emptied on both sides never counts, and Nodra's own writes never do,
-even after a crash in the middle of one.
-
-## Encryption and protection modes
-
-Each vault is encrypted on your devices with keys your trusted devices hold. When you enroll this vault, the
-plugin creates its own device key, which stays non-extractable in Obsidian's local storage (IndexedDB),
-and your account grants it access. You can list and revoke devices at any time; a revoked device gets
-nothing new.
-
-- **Managed** (the default): your sign-in unlocks the account on a new device. Nodra keeps an escrow of
-  your account key so it can help you recover access, which also means Nodra could technically decrypt
-  a Managed vault. Your notes are encrypted in transit and at rest.
-- **Private**: new devices also need your Encryption Password and your Account Secret Key. In Private
-  mode Nodra cannot read your notes or unlock or recover your account; only your Recovery Kit can.
-
-## Network use
+## Network use and privacy
 
 The plugin connects only to:
 
 - `api.nodranotes.com`: the Nodra API, which stores and serves your encrypted vault.
-- `zlsckqzllncgreukxhqt.supabase.co`: Nodra's sign-in service (Supabase Auth), to finish the browser
-  sign-in (it exchanges a one-time code for this vault's session) and to renew your session.
+- `zlsckqzllncgreukxhqt.supabase.co`: Nodra's sign-in service (Supabase Auth), to finish the browser sign-in and renew your session.
 
-The sign-in itself happens in your web browser, on Nodra Web (and GitHub, if you sign in with it); the
-plugin never sees your password and never talks to GitHub.
+You sign in on Nodra Web in your browser, so the plugin never sees your password. The session is kept in Obsidian's secret storage, outside your vault. The plugin sends **no telemetry and no analytics**. Nodra's servers see your account, your requests (IP address and time) and your encrypted vault data; see the [privacy policy](https://nodranotes.com/privacy).
 
-It sends no telemetry and no analytics.
+## Source code
 
-Like any online service, Nodra's servers see your account, your requests (IP address and time) and your synced vault data, stored encrypted; what they record, why and for how long is in Nodra's [privacy policy](https://nodranotes.com/privacy).
+The plugin is open source under the MIT license: [github.com/tomaquet18/nodra-obsidian](https://github.com/tomaquet18/nodra-obsidian). The released `main.js` is not obfuscated and can be rebuilt from source (see [BUILDING.md](BUILDING.md)). Nodra's server is a closed-source hosted service.
 
-## Your data on this device
+## Help
 
-- The sign-in session is kept in Obsidian's secret storage, outside your vault folder, separately for
-  each vault. It is never written to the plugin's `data.json`, which lives inside the vault.
-- `data.json` holds only which Nodra vault this Obsidian vault syncs to.
-- Your Encryption Password and Account Secret Key are never stored.
-- A browser sign-in's one-time secret (its PKCE verifier) lives only in memory while the plugin waits for
-  the browser; it is never written to secret storage or `data.json`.
-
-## Source and license
-
-The plugin and the sync and encryption libraries bundled into the released `main.js` are MIT licensed
-(see `LICENSE`). Their source is published at
-[github.com/tomaquet18/nodra-obsidian](https://github.com/tomaquet18/nodra-obsidian), from which you can
-rebuild `main.js` and compare its SHA-256 with the release notes. The bundled `main.js` is not
-obfuscated, so you can inspect exactly what runs.
-
-## Building
-
-The environment is fixed at build time:
-
-```sh
-pnpm --filter @nodra/obsidian-plugin build          # production
-pnpm --filter @nodra/obsidian-plugin build:staging  # staging (adds the Cloudflare Access fields)
-pnpm --filter @nodra/obsidian-plugin build:dev      # the local dev server (pnpm dev:server)
-pnpm --filter @nodra/obsidian-plugin dev            # the same, rebuilt on every change
-```
-
-Production and staging read `NODRA_API_URL`, `NODRA_SUPABASE_URL`, `NODRA_SUPABASE_ANON_KEY` and
-`NODRA_OAUTH_CLIENT_ID` from the environment, or from `.env.production` / `.env.staging` next to
-`package.json` (git ignored). For production:
-
-```sh
-NODRA_API_URL=https://api.nodranotes.com
-NODRA_SUPABASE_URL=https://zlsckqzllncgreukxhqt.supabase.co
-NODRA_SUPABASE_ANON_KEY=<the project's publishable or anon key>
-NODRA_OAUTH_CLIENT_ID=<the client id of "Nodra for Obsidian" in Supabase → Authentication → OAuth Apps>
-```
-
-The build refuses to run when any is missing, not https, not a bare origin, when the key is a secret
-key, or when the client id is not a UUID (or is the dev server's). All four are public: they are in every
-released `main.js`. The development build needs nothing and talks to `http://127.0.0.1:8787` and its dev
-OAuth client.
-
-Releases: `pnpm --filter @nodra/obsidian-plugin run version <x.y.z>` bumps `manifest.json`,
-`versions.json` and `package.json` together; attach `main.js`, `manifest.json` and `styles.css` to a
-GitHub release named after the version.
-
-## Development
-
-```sh
-pnpm --filter @nodra/obsidian-plugin test
-pnpm --filter @nodra/obsidian-plugin typecheck
-```
-
-`src/fs.ts` is the file-system port over `DataAdapter`; `src/controller.ts` wires sync without the
-`obsidian` runtime so it runs in tests; `src/login.ts` and `src/auth-storage.ts` are the sign-in and
-where its session is kept; `src/panel.ts` decides what the Nodra panel shows (pure), `src/panel-view.ts`
-renders it and `styles.css` styles it; `src/main.ts` wires the plugin to Obsidian. Assumptions about Obsidian that the tests
-cannot verify are pinned by the fake adapter in `test/support/fake-obsidian.ts` and its tests in `test/fs.test.ts`.
+Guides, troubleshooting and recovery: [nodranotes.com/docs](https://nodranotes.com/docs). Bugs and questions: [GitHub issues](https://github.com/tomaquet18/nodra-obsidian/issues).
 
 ## About this repository
 

@@ -124,6 +124,15 @@ export interface SupabaseAuth {
    */
   verifyEmailLink(type: EmailLinkType, tokenHash: string): Promise<void>;
   /**
+   * The sign-up confirmation's 6-digit code (`{{ .Token }}` in the email), typed by the user on the screen
+   * where they just signed up: `verifyOtp({ email, token, type: "signup" })` confirms the email and makes
+   * the new session this client's. A wrong, used or expired code → EMAIL_LINK_INVALID (GoTrue tells them
+   * apart from nothing: `otp_expired` for all three), and nothing changes.
+   */
+  verifySignUpCode(email: string, code: string): Promise<void>;
+  /** Sends the sign-up confirmation again (a new code and link; the previous ones stop working). Needs a CAPTCHA token. */
+  resendSignUpCode(email: string, captchaToken?: string): Promise<void>;
+  /**
    * Takes over `from`'s session (a sign-in or re-authentication completed in a separate client) when its
    * user is `expectedUserId` (null: any user, a plain sign-in). Another user (§3.7, a re-authentication
    * that came back as someone else): `from`'s session is signed out on the server, this client's is left
@@ -387,6 +396,17 @@ export function supabaseAuth(o: {
       if (error !== null && isAuthRetryableFetchError(error)) throw refusal(error, "email link");
       const why = error !== null && isAuthApiError(error) && error.code !== undefined ? ` (${error.code})` : "";
       throw new SessionError("EMAIL_LINK_INVALID", `the email link was refused${why}: it expired, was already used, or is not a link of this kind`);
+    },
+    async verifySignUpCode(email, code) {
+      const { data, error } = await client.verifyOtp({ email, token: code, type: "signup" }).catch((e: unknown) => ({ data: null, error: e }));
+      if (error === null && data?.session != null) return;
+      if (error !== null && isAuthRetryableFetchError(error)) throw refusal(error, "sign-up code");
+      const why = error !== null && isAuthApiError(error) && error.code !== undefined ? ` (${error.code})` : "";
+      throw new SessionError("EMAIL_LINK_INVALID", `the sign-up code was refused${why}: it is wrong, expired or was already used`);
+    },
+    async resendSignUpCode(email, captchaToken) {
+      const { error } = await client.resend({ type: "signup", email, options: captcha(captchaToken) });
+      if (error !== null) throw refusal(error, "new sign-up code");
     },
     async adoptSession(from, expectedUserId) {
       const source = clients.get(from);

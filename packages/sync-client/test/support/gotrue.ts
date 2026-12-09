@@ -51,14 +51,14 @@ export interface FakeGoTrue {
   /** Every request, as "METHOD path?query". */
   readonly requests: string[];
   /** The emails "sent": to whom, which kind, and the link in them (the `token_hash` templates of §3.7). */
-  readonly emails: Array<{ readonly email: string; readonly kind: "confirmation" | "recovery"; readonly link: string }>;
+  readonly emails: Array<{ readonly email: string; readonly kind: "confirmation" | "recovery"; readonly link: string; readonly code?: string }>;
   /** The next sign-in or refresh issues access tokens that live this long. */
   tokenSeconds: number;
   /** Signups wait for an email confirmation (no session until then). */
   confirmEmail: boolean;
   /** The server is down: every request fails at the network. */
   down: boolean;
-  /** `/recover` answers 429 `over_email_send_rate_limit`. */
+  /** `/recover` and `/resend` answer 429 `over_email_send_rate_limit`. */
   rateLimited: boolean;
   /**
    * CAPTCHA protection is on (Supabase Attack Protection): GoTrue's `verifyCaptcha` middleware. The routes
@@ -95,6 +95,8 @@ export function fakeGoTrue(url: string, o: { readonly siteUrl?: string } = {}): 
   const refreshTokens = new Map<string, { userId: string; sessionId: string }>();
   const sessionsOf = new Map<string, Set<string>>();
   const emailTokens = new Map<string, { userId: string; type: "email" | "recovery" }>();
+  /** The sign-up confirmation's 6-digit code (`{{ .Token }}`) by user id: one live code per user, as GoTrue's `confirmation_token`. */
+  const signupCodes = new Map<string, string>();
   const codes = new Map<string, { userId: string; challenge: string; method: string; at: number }>();
   const revoked = new Set<string>();
   const sessions = new Set<string>();
@@ -154,7 +156,13 @@ export function fakeGoTrue(url: string, o: { readonly siteUrl?: string } = {}): 
     const tokenHash = `hash-${id()}`;
     emailTokens.set(tokenHash, { userId: u.id, type });
     const path = type === "email" ? "/auth/confirm" : "/reset-password";
-    self.emails.push({ email: u.email, kind: type === "email" ? "confirmation" : "recovery", link: `${siteUrl}${path}?token_hash=${tokenHash}&type=${type}` });
+    const link = `${siteUrl}${path}?token_hash=${tokenHash}&type=${type}`;
+    if (type === "recovery") return void self.emails.push({ email: u.email, kind: "recovery", link });
+    // A new confirmation replaces the previous one: its link and its code stop working.
+    for (const [hash, held] of emailTokens) if (held.userId === u.id && held.type === "email" && hash !== tokenHash) emailTokens.delete(hash);
+    const code = String(100000 + ((n * 7919) % 900000));
+    signupCodes.set(u.id, code);
+    self.emails.push({ email: u.email, kind: "confirmation", link, code });
   };
 
   /** GoTrue's OAuth error answer (`apierrors.NewOAuthError`): 400 `{ error, error_description }`. */
@@ -370,12 +378,31 @@ export function fakeGoTrue(url: string, o: { readonly siteUrl?: string } = {}): 
         if (user !== undefined) emailLink(user, "recovery");
         return Response.json({});
       }
+      if (path === "/auth/v1/resend" && method === "POST") {
+        if (self.rateLimited) return fail(429, "over_email_send_rate_limit");
+        // GoTrue answers the same for an unknown or already confirmed email (no enumeration).
+        const user = users.find((x) => x.email === body.email && !x.confirmed && x.identities.has("email"));
+        if (body.type === "signup" && user !== undefined) emailLink(user, "email");
+        return Response.json({});
+      }
+      if (path === "/auth/v1/verify" && method === "POST" && typeof body.token === "string") {
+        // The typed code: `{ email, token, type: "signup" | "email" }` (GoTrue's verifyPost).
+        const user = users.find((x) => x.email === body.email);
+        if (user === undefined || !["signup", "email"].includes(body.type ?? "") || signupCodes.get(user.id) !== body.token) return fail(403, "otp_expired");
+        signupCodes.delete(user.id);
+        for (const [hash, held] of emailTokens) if (held.userId === user.id && held.type === "email") emailTokens.delete(hash);
+        user.confirmed = true;
+        return session(user.id, id());
+      }
       if (path === "/auth/v1/verify" && method === "POST") {
         const held = emailTokens.get(body.token_hash ?? "");
         if (held === undefined || held.type !== body.type) return fail(403, "otp_expired");
         emailTokens.delete(body.token_hash!);
         const user = byId(held.userId);
-        if (held.type === "email") user.confirmed = true;
+        if (held.type === "email") {
+          user.confirmed = true;
+          signupCodes.delete(user.id);
+        }
         return session(user.id, id());
       }
       if (path === "/auth/v1/user") {

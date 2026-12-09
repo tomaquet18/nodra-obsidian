@@ -209,8 +209,8 @@ describe("release metadata", () => {
 
   it("the README discloses that Nodra is a service with paid plans, and that the plugin takes no payment (Obsidian developer policies)", () => {
     const readme = readFileSync(join(PLUGIN, "README.md"), "utf8");
-    expect(readme).toMatch(/^## Plans and payments$/m);
-    expect(readme).toContain("Paid plans (Pro, Max)");
+    expect(readme).toMatch(/^## Plans$/m);
+    expect(readme).toContain("Nodra is a hosted service with a free plan and optional paid plans.");
     expect(readme).toContain("the plugin never asks for payment details");
   });
 
@@ -218,7 +218,7 @@ describe("release metadata", () => {
     const readme = readFileSync(join(PLUGIN, "README.md"), "utf8");
     const network = readme.slice(readme.indexOf("## Network use"), readme.indexOf("\n## ",readme.indexOf("## Network use") + 1));
     expect(network).toContain("https://nodranotes.com/privacy");
-    expect(network).toContain("It sends no telemetry and no analytics.");
+    expect(network).toContain("The plugin sends **no telemetry and no analytics**.");
   });
 
   it("`version` bumps manifest.json, versions.json and package.json in lockstep", () => {

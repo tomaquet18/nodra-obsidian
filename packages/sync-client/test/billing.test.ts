@@ -25,6 +25,17 @@ function client(answers: Array<{ status: number; body: unknown }>, refusalFixes 
   return { c, sent, refusals: () => refusals };
 }
 
+describe("httpBilling: abandonedCheckout (odd/tasks/paid-signup-flow.md C1)", () => {
+  it("a server that sends it: kept; a malformed one: refused", async () => {
+    const { c } = client([
+      { status: 200, body: { ok: true, billing: { ...BILLING, abandonedCheckout: { plan: "MAX", interval: "MONTH" } } } },
+      { status: 200, body: { ok: true, billing: { ...BILLING, abandonedCheckout: { plan: "FREE", interval: "MONTH" } } } },
+    ]);
+    expect(await c.state()).toMatchObject({ ok: true, billing: { abandonedCheckout: { plan: "MAX", interval: "MONTH" } } });
+    await expect(c.state()).rejects.toThrow();
+  });
+});
+
 describe("httpBilling", () => {
   it("state with the session alone; checkout with the capability and the plan", async () => {
     const { c, sent } = client([
@@ -32,7 +43,7 @@ describe("httpBilling", () => {
       { status: 200, body: { ok: true, transactionId: "txn_1", checkoutUrl: "https://nodranotes.com/checkout?_ptxn=txn_1", currency: "EUR", amount: "58.99" } },
     ]);
     // A server from before S3 sends no withdrawableUntil: read as null.
-    expect(await c.state()).toEqual({ ok: true, billing: { ...BILLING, withdrawableUntil: null } });
+    expect(await c.state()).toEqual({ ok: true, billing: { ...BILLING, withdrawableUntil: null, abandonedCheckout: null } });
     expect(await c.checkout("PRO", "YEAR")).toMatchObject({ ok: true, transactionId: "txn_1" });
     expect(sent.map((s) => [s.method, s.path, s.headers["nodra-write-capability"] ?? null, s.body ?? null])).toEqual([
       ["GET", billingRoutes.state, null, null],

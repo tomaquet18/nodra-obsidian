@@ -808,6 +808,8 @@ export const BillingState = z.object({
   retentionGraceUntil: z.string().nullable(),
   /** Until when the consumer may withdraw from the granting subscription; null: not (any more). Absent from older servers. */
   withdrawableUntil: z.string().nullable().default(null),
+  /** A checkout started in the last 7 days and not paid since (odd/tasks/paid-signup-flow.md C1); null: none. Absent from older servers. */
+  abandonedCheckout: z.object({ plan: PaidPlan, interval: BillingInterval }).nullable().default(null),
   limits: z.object({ quotaBytes: Uint, maxBlobBytes: Uint, maxVaults: Uint.nullable(), maxPlugins: Uint.nullable(), historyRetentionDays: Uint }),
   usage: z.object({ bytes: Uint, vaults: Uint }),
 });

@@ -372,9 +372,13 @@ export default class NodraPlugin extends Plugin {
     const held = await this.otherSyncTools();
     if (held.length > 0) return this.setPhase({ kind: "other-sync-tool", signals: held });
     const sync = loginConnection(login, choice.vaultId);
+    // §3.6: the security alerts speak to the account's mode; Managed has no Encryption Password or Secret Key.
+    // Known before sync starts (cached per login); if it cannot be read, the alerts use Private's words.
+    await this.checkProtection(conn);
     let offered = false;
     this.controller = startSync({
       ...trusted.replica,
+      ...(this.protection === null ? {} : { protectionMode: this.protection }),
       timers: window,
       fs: obsidianFileSystem(
         this.app.vault.adapter,

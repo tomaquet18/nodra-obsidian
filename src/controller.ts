@@ -58,7 +58,7 @@ export interface Timing extends ClientTiming {
 
 export const DEFAULT_TIMING: Timing = { ...CLIENT_TIMING, quietMs: 3_000, maxDirtyMs: 30_000 };
 
-export interface SyncDeps extends Pick<SyncClientDeps, "auth" | "vaultCrypto" | "planLimits" | "onSecurityAlert"> {
+export interface SyncDeps extends Pick<SyncClientDeps, "auth" | "vaultCrypto" | "planLimits" | "onSecurityAlert" | "protectionMode"> {
   readonly fs: FileSystem;
   readonly locks: LockManagerPort;
   readonly channel: (name: string) => ChannelPort & { close?(): void };

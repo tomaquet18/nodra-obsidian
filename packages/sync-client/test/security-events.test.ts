@@ -2,16 +2,19 @@ import type * as P from "@nodra/protocol";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { describe, expect, it } from "vitest";
 import { installationStore } from "../src/installation.js";
-import { type SecurityAlert, type SecurityEventsPort, advanceThrough, securityMonitor } from "../src/security-events.js";
+import type { ProtectionMode } from "../src/protection.js";
+import { type SecurityAlert, type SecurityEventsPort, advanceThrough, securityMonitor, toSurface } from "../src/security-events.js";
 
 // §37 on the client, against a server model with the Worker's semantics (per-replica acks, `> afterId`,
 // gaps after the sweep, SECURITY_EVENT_NOT_FOUND for a swept id) and the real per-installation store on
 // fake-indexeddb. A "restart" is a new monitor over the same store: nothing carries over but the facts.
 // The same flows over the real Worker are in tests/integration/test/security-events.http.test.ts.
 
+const OTHER_DEVICE = "00000000-0000-7000-8000-0000000000b2";
+
 /** The account's §37 log as the server holds it, for one replica. */
 function server() {
-  const events: { id: number; type: P.SecurityEventType }[] = [];
+  const events: { id: number; type: P.SecurityEventType; actor: string | null }[] = [];
   const acked = new Set<number>();
   let next = 1;
   let online = true;
@@ -25,7 +28,7 @@ function server() {
       offline();
       return events
         .filter((e) => e.id > afterId)
-        .map((e) => ({ securityEventId: e.id, eventType: e.type, vaultId: null, actorRecipientId: null, rootGeneration: 1, createdAt: `t${e.id}`, acknowledged: acked.has(e.id) }));
+        .map((e) => ({ securityEventId: e.id, eventType: e.type, vaultId: null, actorRecipientId: e.actor, rootGeneration: 1, createdAt: `t${e.id}`, acknowledged: acked.has(e.id) }));
     },
     async acknowledge(id) {
       calls.push(`ack ${id}`);
@@ -39,8 +42,12 @@ function server() {
     port,
     acked,
     calls,
-    emit(type: P.SecurityEventType) {
-      events.push({ id: next++, type });
+    /**
+     * `actor` is the recipient whose token sent the bundle (§6 `actor_recipient_id`): every event a
+     * trusted device causes has one. Only CREATE_ACCOUNT, the account's own first device, has none.
+     */
+    emit(type: P.SecurityEventType, actor: string | null = OTHER_DEVICE) {
+      events.push({ id: next++, type, actor });
     },
     /** §37 / §6: the 180-day sweep takes every event up to `id`, and leaves a gap in the ids. */
     sweep(id: number) {
@@ -55,10 +62,10 @@ function server() {
 function device(port: SecurityEventsPort) {
   const store = installationStore({ installNs: "plugin:sec", indexedDB: new IDBFactory(), IDBKeyRange });
   /** One run of the client (a restart makes a new one). `react` is what the UI does with an alert. */
-  const run = (react: (alert: SecurityAlert, monitor: ReturnType<typeof securityMonitor>) => unknown = () => {}) => {
+  const run = (react: (alert: SecurityAlert, monitor: ReturnType<typeof securityMonitor>) => unknown = () => {}, mode?: ProtectionMode) => {
     const seen: SecurityAlert[] = [];
     const reactions: unknown[] = [];
-    const monitor = securityMonitor({ port, store, surface: (alert) => (seen.push(alert), reactions.push(react(alert, monitor))) });
+    const monitor = securityMonitor({ port, store, ...(mode === undefined ? {} : { mode }), surface: (alert) => (seen.push(alert), reactions.push(react(alert, monitor))) });
     return { monitor, seen, settled: () => Promise.all(reactions) };
   };
   const facts = async () => (await store.read(["security_events"])).rows.get("security_events");
@@ -171,5 +178,95 @@ describe("§37: the client surfaces every unacknowledged event, and only the use
     expect(await unseenAfterRestart()).toEqual([1]);
     // The variant: the surface acknowledges what it is handed, before any user acts.
     expect(await unseenAfterRestart((alert, monitor) => monitor.acknowledge(alert.id))).toEqual([]);
+  });
+});
+
+describe("§37: the account's own first device at sign-up is not an alert, and the words follow the protection mode", () => {
+  const PRIVATE_ENROLLED =
+    "A device was given access to your Nodra account. If it was not you, your Encryption Password and Account Secret Key are compromised: revoke the device and run a Security Reset with your Recovery Kit.";
+  const MANAGED_ENROLLED = "A device was given access to your Nodra account. If it was not you, revoke it in Settings → Protection and devices and change your password.";
+  const row = (securityEventId: number, eventType: P.SecurityEventType, actorRecipientId: string | null = OTHER_DEVICE): P.SecurityEventRow => ({
+    securityEventId,
+    eventType,
+    vaultId: null,
+    actorRecipientId,
+    rootGeneration: 1,
+    createdAt: "t",
+    acknowledged: false,
+  });
+
+  for (const mode of ["MANAGED", "PRIVATE"] as const) {
+    it(`${mode}: the sign-up's CLIENT_ENROLLED (CREATE_ACCOUNT, no actor) is never surfaced, and the watermark moves past it`, async () => {
+      const s = server();
+      const d = device(s.port);
+      s.emit("CLIENT_ENROLLED", null); // CREATE_ACCOUNT: the account's own first device
+      const r = d.run(undefined, mode);
+      await r.monitor.check();
+      expect(r.seen).toEqual([]);
+      // Recorded and left as it is: nothing acknowledges it on the user's behalf.
+      expect(s.acked.size).toBe(0);
+      expect(await d.facts()).toEqual({ through: 1, pendingAcks: [] });
+      const restarted = d.run(undefined, mode);
+      await restarted.monitor.check();
+      expect(restarted.seen).toEqual([]);
+    });
+
+    it(`${mode}: a device enrolled later is surfaced, alarming, in the mode's words`, async () => {
+      const s = server();
+      const d = device(s.port);
+      s.emit("CLIENT_ENROLLED", null);
+      s.emit("CLIENT_ENROLLED");
+      const r = d.run(undefined, mode);
+      await r.monitor.check();
+      expect(r.seen).toEqual([
+        { id: 2, eventType: "CLIENT_ENROLLED", vaultId: null, createdAt: "t2", alarming: true, message: `${mode === "MANAGED" ? MANAGED_ENROLLED : PRIVATE_ENROLLED} (t2)` },
+      ]);
+    });
+  }
+
+  it("without a mode the words are Private's, as before", async () => {
+    const s = server();
+    const d = device(s.port);
+    s.emit("CLIENT_ENROLLED");
+    const r = d.run();
+    await r.monitor.check();
+    expect(r.seen.map((a) => a.message)).toEqual([`${PRIVATE_ENROLLED} (t1)`]);
+  });
+
+  it("no Managed message names a secret a Managed account does not have", () => {
+    // What a Managed account can receive while it is Managed (§35.6, §35.9: CHANGE_SECRETS, the kit
+    // replacement and the §35.15 requests do not exist in Managed). SWITCHED_TO_PRIVATE names the secrets
+    // the account has from then on, so only the alarm words are checked for it.
+    const types: readonly P.SecurityEventType[] = [
+      "CLIENT_ENROLLED",
+      "CLIENT_REVOKED",
+      "VAULT_CREATED",
+      "RECOVERY_RESET",
+      "VAULT_DELETE_SCHEDULED",
+      "ACCOUNT_DELETE_SCHEDULED",
+      "VAULT_DELETE_CANCELLED",
+      "ACCOUNT_DELETE_CANCELLED",
+      "VAULT_PURGED",
+      "SWITCHED_TO_PRIVATE",
+      "LOGIN_METHOD_LINKED",
+      "LOGIN_METHOD_UNLINKED",
+    ];
+    const alerts = toSurface(types.map((t, i) => row(i + 1, t)), { through: 0, pendingAcks: [] }, new Set(), "MANAGED");
+    expect(alerts).toHaveLength(types.length);
+    for (const a of alerts) {
+      expect(a.message).not.toMatch(/Security Reset|compromised/);
+      if (a.eventType !== "SWITCHED_TO_PRIVATE") expect(a.message).not.toMatch(/Encryption Password|Account Secret Key|Recovery Kit/);
+    }
+    expect(alerts.find((a) => a.eventType === "RECOVERY_RESET")!.message).toBe(
+      "Your Nodra account was recovered and every device must be trusted again. If it was not you, change your password, then revoke any device you do not recognize in Settings → Protection and devices. (t)",
+    );
+  });
+
+  it("probe: the skip is exactly CLIENT_ENROLLED without an actor (with an actor, or another type without one, it is surfaced)", () => {
+    const events = [row(1, "CLIENT_ENROLLED", null), row(2, "CLIENT_ENROLLED"), row(3, "LOGIN_METHOD_LINKED", null), row(4, "VAULT_PURGED", null)];
+    expect(toSurface(events, { through: 0, pendingAcks: [] }, new Set()).map((a) => a.id)).toEqual([2, 3, 4]);
+    // The watermark crosses the silent one and still stops at the first event that is shown.
+    expect(advanceThrough(0, events)).toBe(1);
+    expect(advanceThrough(0, [row(1, "CLIENT_ENROLLED")])).toBe(0);
   });
 });

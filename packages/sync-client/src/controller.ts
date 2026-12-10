@@ -4,6 +4,7 @@ import { type InstallationState, installationStore, openInstallation } from "./i
 import type { LeaderMessage } from "./intents.js";
 import { type Leadership, type LeadershipEnd, channelName, lead } from "./leadership.js";
 import type { BlobCrypto, ChannelPort, DeviceLocalCrypto, FileSystem, LockManagerPort, SyncBackend } from "./ports.js";
+import type { ProtectionMode } from "./protection.js";
 import { reencryptPass } from "./reencrypt.js";
 import { CONDITION_CODES, failureOf, isStop, needsReenrollment } from "./retry.js";
 import type { ContentArrival } from "@nodra/sync-core";
@@ -177,6 +178,8 @@ export interface SyncClientDeps {
    * check that failed. Absent: the client never reads the security log.
    */
   readonly onSecurityAlert?: (alert: SecurityAlert) => void;
+  /** §3.6: the account's protection mode (from its verified root chain), for the words of each security alert. Absent: Private's words. */
+  readonly protectionMode?: ProtectionMode;
   /**
    * §35.13 step 14, on the trusted client that switched to Private: the leader walks the server's
    * list of revisions still in a pre-switch epoch (`reencryptPass`) between ticks. Nothing about the
@@ -422,6 +425,7 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
           ...(auth.onAuthRefusal === undefined ? {} : { onAuthRefusal: (code: string) => auth.onAuthRefusal!(code) }),
         }),
         store: installationStore({ installNs, ...idb }),
+        ...(d.protectionMode === undefined ? {} : { mode: d.protectionMode }),
         surface: (alert) => onAlert(alert),
       });
       checkSecurity();

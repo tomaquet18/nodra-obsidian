@@ -1,6 +1,7 @@
 import * as P from "@nodra/protocol";
 import type { InstallationStore } from "./installation.js";
 import { SyncBackendError } from "./http-backend.js";
+import type { ProtectionMode } from "./protection.js";
 
 // §37 on the client: "Todos los clientes activos DEBEN mostrar los eventos no reconocidos." A SECURITY
 // event in a vault's log (§13.1) is only a hint that the account's security log grew; the log itself is
@@ -45,33 +46,52 @@ export const SECURITY_EVENTS = "security_events";
 const FACTS = SECURITY_EVENTS;
 const EMPTY: SecurityFacts = { through: 0, pendingAcks: [] };
 
+type EventFields = Pick<P.SecurityEventRow, "securityEventId" | "acknowledged"> & Partial<Pick<P.SecurityEventRow, "eventType" | "actorRecipientId">>;
+
 /**
- * The next `through`: past every leading event the server reports acknowledged. The ids are the
- * server's order (§6: ascending, gaps allowed), so a gap left by the 180-day sweep is simply crossed.
+ * The account's own first device, enrolled by CREATE_ACCOUNT at sign-up: the one CLIENT_ENROLLED with
+ * no actor (§6 `actor_recipient_id` is the token's recipient, and only CREATE_ACCOUNT is sent with a
+ * login alone; workers/api security.ts). It stays in the log (§37, the audit) but is not an alert: the
+ * user is the one who just created the account.
  */
-export function advanceThrough(through: number, events: readonly Pick<P.SecurityEventRow, "securityEventId" | "acknowledged">[]): number {
+const signUpEnrollment = (e: EventFields): boolean => e.eventType === "CLIENT_ENROLLED" && e.actorRecipientId === null;
+
+/**
+ * The next `through`: past every leading event the server reports acknowledged, or that is never shown
+ * (the sign-up enrollment). The ids are the server's order (§6: ascending, gaps allowed), so a gap left
+ * by the 180-day sweep is simply crossed.
+ */
+export function advanceThrough(through: number, events: readonly EventFields[]): number {
   let t = through;
   for (const e of [...events].sort((a, b) => a.securityEventId - b.securityEventId)) {
     if (e.securityEventId <= t) continue;
-    if (!e.acknowledged) break;
+    if (!e.acknowledged && !signUpEnrollment(e)) break;
     t = e.securityEventId;
   }
   return t;
 }
 
-/** What to show now: unacknowledged by the server, not acknowledged here already, not shown in this run. */
-export function toSurface(events: readonly P.SecurityEventRow[], facts: SecurityFacts, shown: ReadonlySet<number>): SecurityAlert[] {
+/**
+ * What to show now: unacknowledged by the server, not acknowledged here already, not shown in this run,
+ * and not the sign-up enrollment. The words follow the account's protection mode (absent: Private's).
+ */
+export function toSurface(events: readonly P.SecurityEventRow[], facts: SecurityFacts, shown: ReadonlySet<number>, mode: ProtectionMode = "PRIVATE"): SecurityAlert[] {
   const pending = new Set(facts.pendingAcks);
   return events
-    .filter((e) => !e.acknowledged && !pending.has(e.securityEventId) && !shown.has(e.securityEventId))
+    .filter((e) => !e.acknowledged && !pending.has(e.securityEventId) && !shown.has(e.securityEventId) && !signUpEnrollment(e))
     .map((e) => ({
       id: e.securityEventId,
       eventType: e.eventType,
       vaultId: e.vaultId,
       createdAt: e.createdAt,
       alarming: ALARMING.has(e.eventType),
-      message: `${MESSAGES[e.eventType]} (${e.createdAt})`,
+      message: `${securityMessage(e.eventType, mode)} (${e.createdAt})`,
     }));
+}
+
+/** The words of one event for an account in this mode. */
+export function securityMessage(eventType: SecurityEventType, mode: ProtectionMode): string {
+  return (mode === "MANAGED" ? MANAGED_MESSAGES[eventType] : undefined) ?? MESSAGES[eventType];
 }
 
 const ALARMING: ReadonlySet<SecurityEventType> = new Set<SecurityEventType>([
@@ -120,6 +140,19 @@ const MESSAGES: Readonly<Record<SecurityEventType, string>> = {
   LOGIN_METHOD_UNLINKED: "A sign-in method was removed from your Nodra account. If it was not you, change your password.",
 };
 
+/**
+ * A Managed account's words where Private's name what it does not have (an Encryption Password, an
+ * Account Secret Key, a Recovery Kit, a Security Reset). Only the types a Managed account receives
+ * while Managed: CHANGE_SECRETS, the kit replacement and the §35.15 requests do not exist there
+ * (§35.6, §35.9); SWITCHED_TO_* keep their words, which describe the switch itself.
+ */
+const MANAGED_MESSAGES: Readonly<Partial<Record<SecurityEventType, string>>> = {
+  CLIENT_ENROLLED: "A device was given access to your Nodra account. If it was not you, revoke it in Settings → Protection and devices and change your password.",
+  // §35.7, Managed: the recovery through the login revokes every device.
+  RECOVERY_RESET:
+    "Your Nodra account was recovered and every device must be trusted again. If it was not you, change your password, then revoke any device you do not recognize in Settings → Protection and devices.",
+};
+
 /** The facts under §20.2's compare-and-set: `change` is pure and re-applied to whatever was there. */
 async function update(store: InstallationStore, change: (f: SecurityFacts) => SecurityFacts): Promise<SecurityFacts> {
   for (;;) {
@@ -136,7 +169,13 @@ export interface SecurityMonitor {
   acknowledge(id: number): Promise<void>;
 }
 
-export function securityMonitor(o: { readonly port: SecurityEventsPort; readonly store: InstallationStore; readonly surface: (alert: SecurityAlert) => void }): SecurityMonitor {
+export function securityMonitor(o: {
+  readonly port: SecurityEventsPort;
+  readonly store: InstallationStore;
+  readonly surface: (alert: SecurityAlert) => void;
+  /** §3.6: the account's protection mode, for the words of each alert. Absent: Private's words. */
+  readonly mode?: ProtectionMode;
+}): SecurityMonitor {
   const shown = new Set<number>();
   return {
     async check() {
@@ -152,7 +191,7 @@ export function securityMonitor(o: { readonly port: SecurityEventsPort; readonly
         through: Math.max(f.through, through),
         pendingAcks: f.pendingAcks.filter((id) => !confirmed.has(id)),
       }));
-      for (const alert of toSurface(events, now, shown)) {
+      for (const alert of toSurface(events, now, shown, o.mode)) {
         shown.add(alert.id);
         o.surface(alert);
       }

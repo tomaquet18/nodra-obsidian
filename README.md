@@ -1,8 +1,8 @@
 # Nodra for Obsidian
 
-Open your vault in any browser (a work PC, a Chromebook, a borrowed laptop) and keep it in two-way encrypted sync with your devices. 14 days of Pro free, then a free plan forever, no credit card.
+Open your vault in any browser (a work PC, a Chromebook, a borrowed laptop or your phone) and keep it in two-way encrypted sync with your devices. 14 days of Pro free, then a free plan forever, no credit card.
 
-![Your vault open in Nodra Web, in the browser](docs/nodra-web.png)
+![Your vault open in Nodra Web, in a desktop browser and on a phone](docs/nodra-listing-hero-mobile.png)
 
 > **Requires a Nodra account.** Nodra is a hosted service with a free plan and optional paid plans. The plugin sends your vault, encrypted, to Nodra's servers. Nodra is in **beta**: keep a backup of any vault you sync.
 
@@ -17,6 +17,7 @@ That's it. Sync runs in the background, and your vault is now at [app.nodranotes
 ## What you get
 
 - **Your vault in any browser.** Read and edit your notes where you can't install Obsidian.
+- **On your phone too.** Open app.nodranotes.com in Safari or Chrome on iPhone or Android to read, search and edit your vault, with a layout made for small screens and no app to install.
 - **Two-way sync** between your desktops and the web, attachments included. Non-overlapping edits are merged; real conflicts become a conflict copy, never conflict markers in your note.
 - **Encryption on your device** before anything is uploaded.
 - **Version history** kept on Nodra's servers: 7 days on Free, 365 on Pro.
@@ -51,7 +52,7 @@ Euro prices include VAT; outside the eurozone, prices are in US dollars plus tax
 
 ## Before you start
 
-- **Desktop only** for now (Windows, macOS, Linux), Obsidian 1.11.4 or later. On a phone, use Nodra Web in your browser.
+- **The plugin is desktop only** (Windows, macOS, Linux), Obsidian 1.11.4 or later. On a phone, use Nodra Web in the browser: everything syncs to it from your desktop.
 - **Use Nodra as the only sync tool on the vault folder.** Running it next to Obsidian Sync, iCloud Drive, Dropbox, OneDrive, Syncthing or an auto-committing Git plugin creates duplicates. Nodra checks for these locally each time sync starts and pauses until you sort it out.
 - Hidden files and the `.obsidian` folder are not synced.
 
@@ -80,7 +81,7 @@ Guides, troubleshooting and recovery: [nodranotes.com/docs](https://nodranotes.c
 | Free plan | Yes, forever (750 files or 200 MB) | 14-day trial | No |
 | End-to-end encryption | Private mode, every plan | Always on | Optional (on by default) |
 | Work and commercial use | Allowed on every plan | Not allowed (private use only) | Allowed |
-| iPhone and Android | Not yet | Through the Obsidian app and its web app | Yes |
+| iPhone and Android | In the browser; no app yet | Through the Obsidian app and its web app | Yes |
 
 Last checked: 2026-12-09. Full comparison: https://nodranotes.com/compare/obsidian-sync-options
 

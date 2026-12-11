@@ -210,3 +210,47 @@ describe("adapter errors (Q55)", () => {
     expect(failurePolicy(e, 3, o)).toMatchObject({ kind: "pause" });
   });
 });
+
+describe("Obsidian adapter: nothing synced is ever written into a hidden folder", () => {
+  // Security: Obsidian runs `.obsidian/plugins/*/main.js` with Node access, and `.obsidian/community-plugins.json`
+  // says which. A remote object at such a path (another replica, the web, a Managed-mode server) must not reach
+  // the disk: the plugin never observes hidden paths, so it must never write one either. `.nodra/` stays writable.
+  const evil = ".obsidian/plugins/evil/main.js";
+
+  it("write, mkdir, rename and replace refuse a hidden destination, and the disk is unchanged", async () => {
+    const { vault, fs } = obsidian();
+    await fs.write("a.md", utf8("x"));
+    await expect(fs.mkdir(".obsidian/plugins/evil")).rejects.toMatchObject({ code: "EACCES" });
+    await vault.adapter.mkdir(".obsidian");
+    await vault.adapter.mkdir(".obsidian/plugins");
+    await vault.adapter.mkdir(".obsidian/plugins/evil");
+    await expect(fs.write(evil, utf8("x"))).rejects.toMatchObject({ code: "EACCES" });
+    await expect(fs.write(".obsidian/plugins/evil/nodra-tmp-0123abcd", utf8("x"))).rejects.toMatchObject({ code: "EACCES" });
+    await expect(fs.rename("a.md", evil)).rejects.toMatchObject({ code: "EACCES" });
+    await expect(fs.replace("a.md", ".obsidian/community-plugins.json")).rejects.toMatchObject({ code: "EACCES" });
+    await expect(fs.write("notes/.hidden.md", utf8("x"))).rejects.toMatchObject({ code: "EACCES" });
+    await expect(fs.write(".nodra/.x", utf8("x"))).rejects.toMatchObject({ code: "EACCES" });
+    expect((await vault.adapter.stat(evil)) !== null).toBe(false);
+    expect((await vault.adapter.stat(".obsidian/community-plugins.json")) !== null).toBe(false);
+    expect((await vault.adapter.stat("a.md")) !== null).toBe(true);
+  });
+
+  it("the refusal pauses sync with the path, instead of retrying", async () => {
+    const { fs } = obsidian();
+    const error = await fs.mkdir(".obsidian/plugins/evil").catch((e: unknown) => e);
+    expect(isPersistentError(error)).toBe(true);
+    expect(failurePolicy(error, 1, { backoffMs: 1, maxFailures: 5 })).toEqual({ kind: "pause", reason: expect.stringContaining(".obsidian/plugins/evil") });
+  });
+
+  it("ordinary paths and Nodra's own folder are still written", async () => {
+    const { vault, fs } = obsidian();
+    await fs.mkdir("a/b");
+    await fs.write("a/b/c.md", utf8("x"));
+    await fs.mkdir(".nodra");
+    await fs.write(".nodra/vault-settings.json", utf8("{}"));
+    await fs.write(".nodra/nodra-tmp-0123abcd", utf8("{}"));
+    await fs.replace(".nodra/nodra-tmp-0123abcd", ".nodra/vault-settings.json");
+    expect((await vault.adapter.stat("a/b/c.md")) !== null).toBe(true);
+    expect((await vault.adapter.stat(".nodra/vault-settings.json")) !== null).toBe(true);
+  });
+});

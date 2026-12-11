@@ -459,6 +459,15 @@ describe("CURSOR_EXPIRED (§13.3): full reconciliation, then events again", () =
   });
 });
 
+describe("surfacing (controller.ts): a file this device does not download says why", () => {
+  it("a hidden path names the file and the reason; a path too long for the disk too", () => {
+    const hidden = noticeFor({ kind: "notMaterialized", detail: "HIDDEN_PATH .obsidian/plugins/x/main.js" }, new Set());
+    expect(hidden).toContain(".obsidian/plugins/x/main.js");
+    expect(hidden).toContain("hidden folder");
+    expect(noticeFor({ kind: "notMaterialized", detail: "LOCAL_PATH_TOO_LONG a/b.md" }, new Set())).toContain("too long");
+  });
+});
+
 describe("surfacing (controller.ts): one notice per condition until an answer shows it is over", () => {
   const hold = (code: string) => ({ kind: "hold", detail: code });
   it("a condition is told once; a resume re-arms it; timed codes and other events are not told", () => {

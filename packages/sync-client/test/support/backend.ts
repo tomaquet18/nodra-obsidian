@@ -199,6 +199,30 @@ export function memBackend(
     async reencryptRevision(input) {
       return deliver(() => reencrypt(server, replica, input));
     },
+    async listObjectRevisions(objectId, before, limit) {
+      return deliver(() => {
+        // The model keeps no parent nor commit time: the parent is the object's previous revision, the time 0.
+        const all = [...server.revisions.values()].filter((r) => r.objectId === objectId).sort((a, b) => a.sequence - b.sequence);
+        const parent = new Map(all.map((r, i) => [r.revisionId, i === 0 ? null : all[i - 1]!.revisionId]));
+        const listed = all.filter((r) => !server.pruned.has(r.revisionId) && (before === null || r.sequence < before)).reverse();
+        const page = listed.slice(0, limit);
+        const revisions = page.map((r) => {
+          const blob = r.contentBlobId == null ? undefined : server.blobs.get(r.contentBlobId);
+          return {
+            objectId: r.objectId,
+            revisionId: r.revisionId,
+            sequence: r.sequence,
+            parentRevisionId: parent.get(r.revisionId) ?? null,
+            deleted: r.deleted,
+            createdAt: 0,
+            path: r.path,
+            size: r.deleted ? null : fromModel(r.content).byteLength,
+            content: blob === undefined ? null : { blobId: blob.blobId, epochId: blob.epochId },
+          };
+        });
+        return { revisions, next: listed.length > limit ? page[page.length - 1]!.sequence : null };
+      });
+    },
   };
   return m;
 }

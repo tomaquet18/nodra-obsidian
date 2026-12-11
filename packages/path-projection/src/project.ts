@@ -23,6 +23,19 @@ export interface ProjectionObject {
   readonly createdSequence: number | null;
 }
 
+/** The vault's own Nodra folder at the root (§20.3): the one dot folder a synced file may be in. */
+const NODRA_FOLDER = ".nodra";
+
+/**
+ * §16.3: a logical path with a hidden segment (one starting with a dot) other than the root `.nodra` folder.
+ * Never materialized: Obsidian does not track such paths (§15), and it runs the plugins under `.obsidian/`
+ * with Node access, so a synced object written there would be code execution on the device.
+ */
+export function isHiddenPath(logicalPath: string): boolean {
+  const segments = logicalPath.split("/");
+  return (segments[0] === NODRA_FOLDER ? segments.slice(1) : segments).some((s) => s.startsWith("."));
+}
+
 export interface ProjectionInput {
   readonly objects: readonly ProjectionObject[];
   /** Physical paths of untracked files on this replica's disk: they count as occupied. */
@@ -31,8 +44,8 @@ export interface ProjectionInput {
 
 export interface ProjectedFile {
   readonly physicalPath: string;
-  /** §16.2: the path is still reserved, but it is not written to disk. */
-  readonly notMaterialized: "LOCAL_PATH_TOO_LONG" | null;
+  /** §16.2 / §16.3: the path is still reserved, but it is not written to disk. */
+  readonly notMaterialized: "LOCAL_PATH_TOO_LONG" | "HIDDEN_PATH" | null;
 }
 
 export interface Projection {
@@ -157,7 +170,7 @@ export function project(input: ProjectionInput, key: KeyFn = comparisonKey): Pro
     placedFileKeys.add(key(physical));
     files.set(e.objectId, {
       physicalPath: physical,
-      notMaterialized: utf8Length(physical) > MAX_PORTABLE_PHYSICAL_PATH_BYTES ? "LOCAL_PATH_TOO_LONG" : null,
+      notMaterialized: isHiddenPath(e.segments.join("/")) ? "HIDDEN_PATH" : utf8Length(physical) > MAX_PORTABLE_PHYSICAL_PATH_BYTES ? "LOCAL_PATH_TOO_LONG" : null,
     });
   }
 

@@ -206,6 +206,67 @@ describe("events, heads and content: manifests are opened into paths", () => {
     expect(server.seen.find((s) => s.method === "POST")?.body).toEqual(req);
   });
 
+  it("S2g listObjectRevisions opens each manifest with its revision's binding; readRevision then reads an old one without the event feed", async () => {
+    const O = id(31);
+    const row = (n: number, over: Record<string, unknown> = {}) => ({
+      objectId: O,
+      revisionId: id(n),
+      sequence: n,
+      parentRevisionId: n === 1 ? null : id(n - 1),
+      deleted: false,
+      createdSequence: 1,
+      mutationId: id(n + 60),
+      manifestBlobId: id(n + 10),
+      manifestEpochId: E,
+      contentBlobId: id(n + 20),
+      contentEpochId: E,
+      createdAt: 1_767_225_600_000 + n,
+      ...over,
+    });
+    const opened: unknown[] = [];
+    const server = scripted({
+      [`GET ${routes.objectRevisions(V, O, null, 2)}`]: [200, { kind: "PAGE", revisions: [row(3, { deleted: true, contentBlobId: null, contentEpochId: null }), row(2)], next: 2 }],
+      [`GET ${routes.objectRevisions(V, O, 2, 2)}`]: [200, { kind: "PAGE", revisions: [row(1)], next: null }],
+      [`GET ${routes.blob(V, id(13))}`]: sealed(id(13), manifestFor(3, "a.md", O, { parentRevisionId: id(2), deleted: true, content: undefined })),
+      [`GET ${routes.blob(V, id(12))}`]: sealed(id(12), manifestFor(2, "renamed.md", O, { parentRevisionId: id(1), content: { blobId: id(22), epochId: E, fingerprint: "", plaintextSize: 3 } })),
+      [`GET ${routes.blob(V, id(11))}`]: sealed(id(11), manifestFor(1, "a.md", O, { content: { blobId: id(21), epochId: E, fingerprint: "", plaintextSize: 5 } })),
+      [`GET ${routes.blob(V, id(22))}`]: sealed(id(22), "two"),
+      [`GET ${routes.blob(V, id(21))}`]: sealed(id(21), "first"),
+    });
+    const b = httpSyncBackend({ baseUrl: "https://api.test", vaultId: V, fetch: server.fetch, headers: () => ({}), opener: { ...opener, open: async (x) => (x.kind === "MANIFEST" && opened.push(x.binding), opener.open(x)) } });
+    const page = await b.listObjectRevisions(O, null, 2);
+    expect(page).toEqual({
+      next: 2,
+      revisions: [
+        { objectId: O, revisionId: id(3), sequence: 3, parentRevisionId: id(2), deleted: true, createdAt: 1_767_225_600_003, path: "a.md", size: null, content: null },
+        { objectId: O, revisionId: id(2), sequence: 2, parentRevisionId: id(1), deleted: false, createdAt: 1_767_225_600_002, path: "renamed.md", size: 3, content: { blobId: id(22), epochId: E } },
+      ],
+    });
+    expect(opened).toEqual([
+      { objectId: O, revisionId: id(3), parentRevisionId: id(2) },
+      { objectId: O, revisionId: id(2), parentRevisionId: id(1) },
+    ]);
+    const older = await b.listObjectRevisions(O, page.next, 2);
+    expect(older.revisions.map((r) => [r.revisionId, r.size])).toEqual([[id(1), 5]]);
+    // The listing opened each manifest, so §9 has what it needs: the old content is read straight away.
+    expect(await b.readRevision(id(1), older.revisions[0]!.content, 1)).toEqual({ kind: "CONTENT", plaintext: utf8("first") });
+    expect(await b.readRevision(id(2), page.revisions[1]!.content, 2)).toEqual({ kind: "CONTENT", plaintext: utf8("two") });
+    // A delete has no content to restore.
+    expect(await b.readRevision(id(3), null, 3)).toEqual({ kind: "PRUNED" });
+    expect(server.seen.some((s) => s.path.includes("/events") || s.path.endsWith("/state"))).toBe(false);
+  });
+
+  it("S2g a listed manifest bound to another revision is refused (§31.3), like any other", async () => {
+    const O = id(31);
+    const row = { objectId: O, revisionId: id(2), sequence: 2, parentRevisionId: null, deleted: false, createdSequence: 1, mutationId: id(62), manifestBlobId: id(12), manifestEpochId: E, contentBlobId: id(22), contentEpochId: E, createdAt: 1 };
+    const server = scripted({
+      [`GET ${routes.objectRevisions(V, O, null, 50)}`]: [200, { kind: "PAGE", revisions: [row], next: null }],
+      // The manifest of revision 1, served as revision 2's.
+      [`GET ${routes.blob(V, id(12))}`]: sealed(id(12), manifestFor(1, "a.md", O)),
+    });
+    expect((await rejected(backendOver(server).listObjectRevisions(O, null, 50))).code).toBe("CORRUPTION_OR_MISBINDING");
+  });
+
   it("prepareUpload sends forReencrypt only when the blob re-encrypts a revision", async () => {
     const server = scripted({ [`POST ${routes.prepareUpload(V)}`]: [200, { ok: true, expiresInSeconds: 3600 }] });
     const b = backendOver(server);

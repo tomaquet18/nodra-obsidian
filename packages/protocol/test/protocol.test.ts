@@ -247,3 +247,54 @@ describe("§28 / §29 / §32.1 directory reads", () => {
     expect(P.VaultDirectoryQuery.safeParse({}).success).toBe(false);
   });
 });
+
+describe("S2g listObjectRevisions", () => {
+  const revision = {
+    objectId: id(4),
+    revisionId: id(5),
+    sequence: 3,
+    parentRevisionId: null,
+    deleted: false,
+    createdSequence: 1,
+    mutationId: id(3),
+    manifestBlobId: id(6),
+    manifestEpochId: id(2),
+    contentBlobId: id(7),
+    contentEpochId: id(2),
+    createdAt: 1_767_225_600_000,
+  };
+
+  it("the route names the object, and `before` and `limit` only when given", () => {
+    expect(routes.objectRevisions(id(1), id(4), null)).toBe(`/v1/vaults/${id(1)}/objects/${id(4)}/revisions`);
+    expect(routes.objectRevisions(id(1), id(4), 12, 50)).toBe(`/v1/vaults/${id(1)}/objects/${id(4)}/revisions?before=12&limit=50`);
+    expect(routes.objectRevisions(id(1), id(4), null, 50)).toBe(`/v1/vaults/${id(1)}/objects/${id(4)}/revisions?limit=50`);
+  });
+
+  it("a page (a delete has no content) round-trips", () => {
+    const del = { ...revision, revisionId: id(9), sequence: 4, parentRevisionId: id(5), deleted: true, contentBlobId: null, contentEpochId: null };
+    const page = { kind: "PAGE" as const, revisions: [del, revision], next: 3 };
+    expect(roundTrip(P.ObjectRevisionsResponse, page)).toEqual(page);
+    expect(roundTrip(P.ObjectRevisionsResponse, { kind: "PAGE", revisions: [], next: null })).toEqual({ kind: "PAGE", revisions: [], next: null });
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["an unknown parameter", { after: "1" }],
+    ["a negative before", { before: "-1" }],
+    ["a fractional limit", { limit: "1.5" }],
+  ])("query: %s is malformed", (_, query) => {
+    expect(P.ObjectRevisionsQuery.safeParse(query).success).toBe(false);
+  });
+
+  it("the query takes both optional parameters as decimals", () => {
+    expect(P.ObjectRevisionsQuery.parse({})).toEqual({});
+    expect(P.ObjectRevisionsQuery.parse({ before: "12", limit: "50" })).toEqual({ before: 12, limit: 50 });
+  });
+
+  it.each<[string, unknown]>([
+    ["a revision without its manifest", { kind: "PAGE", revisions: [{ ...revision, manifestBlobId: undefined }], next: null }],
+    ["a revision without createdAt", { kind: "PAGE", revisions: [(({ createdAt: _, ...rest }) => rest)(revision)], next: null }],
+    ["a page without next", { kind: "PAGE", revisions: [] }],
+  ])("a client refuses %s", (_, value) => {
+    expect(P.ObjectRevisionsResponse.safeParse(value).success).toBe(false);
+  });
+});

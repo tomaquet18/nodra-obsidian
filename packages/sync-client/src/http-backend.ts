@@ -1,7 +1,7 @@
 import * as P from "@nodra/protocol";
 import type { CommitResult, ContentRef, ObjectId, PrepareRejection, RemoteEntry, RevisionId, RevisionStatus, SyncEvent } from "@nodra/sync-core";
 import type { z } from "zod";
-import { type ManifestBinding, type ManifestCodec, type OpenBlobInput, type RevisionToReencrypt, type SyncBackend, UPLOAD_TIMEOUT } from "./ports.js";
+import { type HistoryRevision, type ManifestBinding, type ManifestCodec, type OpenBlobInput, type RevisionToReencrypt, type SyncBackend, UPLOAD_TIMEOUT } from "./ports.js";
 import type { ManifestInput } from "./manifest.js";
 
 // SyncBackend (§22) over the Worker's HTTP API (@nodra/protocol), for one vault. It also opens the
@@ -373,6 +373,33 @@ export function httpSyncBackend(o: HttpBackendOptions): SyncBackend {
         });
       }
       return { kind: "PAGE", revisions, next: r.next };
+    },
+
+    async listObjectRevisions(objectId, before, limit) {
+      const r = await call(P.ObjectRevisionsResponse, "GET", P.routes.objectRevisions(v, objectId, before, limit));
+      const revisions: HistoryRevision[] = [];
+      for (const x of r.revisions) {
+        // The server's answer is checked against what it names: one object, newest first.
+        if (x.objectId !== objectId || (revisions.length > 0 && x.sequence >= revisions[revisions.length - 1]!.sequence)) throw new SyncBackendError("BAD_RESPONSE");
+        const content = contentRef(x.contentBlobId, x.contentEpochId);
+        contents.set(x.revisionId, content);
+        // Opened with its own binding (§31.3), like every manifest an event or head names; §9 on a later
+        // readRevision needs it.
+        const binding = { objectId: x.objectId, revisionId: x.revisionId, parentRevisionId: x.parentRevisionId };
+        const manifest = await revisionManifest(x.manifestBlobId, x.manifestEpochId, binding, x.deleted);
+        revisions.push({
+          objectId: x.objectId,
+          revisionId: x.revisionId,
+          sequence: x.sequence,
+          parentRevisionId: x.parentRevisionId,
+          deleted: x.deleted,
+          createdAt: x.createdAt,
+          path: manifest.path,
+          size: x.deleted ? null : (manifest.content?.plaintextSize ?? null),
+          content,
+        });
+      }
+      return { revisions, next: r.next };
     },
 
     async reencryptRevision(input) {

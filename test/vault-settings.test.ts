@@ -122,3 +122,37 @@ describe("the Daily notes and Templates settings", () => {
     expect(JSON.parse(text(vault.bytes(VAULT_SETTINGS_PATH))!).dailyNotes.folder).toBe("J");
   });
 });
+
+describe("bookmarks", () => {
+  const bookmarks = (items: unknown) => app({ bookmarks: { enabled: true, options: {} } }) as unknown as { vault: unknown; internalPlugins: { plugins: Record<string, { enabled: boolean; instance: { options: unknown; items?: unknown } }> } };
+  const withItems = (items: unknown) => {
+    const a = bookmarks(items);
+    a.internalPlugins.plugins["bookmarks"]!.instance.items = items;
+    return a;
+  };
+
+  it("publishes the Bookmarks core plugin's items: files, folders, headings, blocks, searches, links and groups, only their own fields", () => {
+    const items = [
+      { type: "file", path: "Plan.md", title: "My plan", ctime: 1 },
+      { type: "folder", path: "Projects", ctime: 2 },
+      { type: "file", path: "Plan.md", subpath: "#Budget", ctime: 3 },
+      { type: "search", query: "tag:#home", ctime: 4 },
+      { type: "url", url: "https://obsidian.md", title: "Obsidian", ctime: 5 },
+      { type: "group", title: "Work", ctime: 6, items: [{ type: "file", path: "a.md", ctime: 7 }] },
+      { type: "graph", options: {}, ctime: 8 },
+    ];
+    expect(vaultSettingsOf(withItems(items)).bookmarks).toEqual([
+      { type: "file", path: "Plan.md", title: "My plan" },
+      { type: "folder", path: "Projects" },
+      { type: "file", path: "Plan.md", subpath: "#Budget" },
+      { type: "search", query: "tag:#home" },
+      { type: "url", url: "https://obsidian.md", title: "Obsidian" },
+      { type: "group", title: "Work", items: [{ type: "file", path: "a.md" }] },
+    ]);
+  });
+
+  it("nothing when the core plugin is off or has no items", () => {
+    expect(vaultSettingsOf(app({})).bookmarks).toBeUndefined();
+    expect(vaultSettingsOf(withItems(undefined)).bookmarks).toEqual([]);
+  });
+});

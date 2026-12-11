@@ -210,6 +210,32 @@ export type ReencryptRejection = "INVALID_STATE" | "REVISION_NOT_FOUND" | "REVIS
 
 export type ReencryptRevisionResult = { readonly ok: true } | { readonly ok: false; readonly code: ReencryptRejection };
 
+/**
+ * S2g: one revision of an object's version history, as the server still has it (unpruned, so its blobs
+ * are still referenced, §10.6), with its §8 manifest opened under the revision's own binding (§31.3).
+ */
+export interface HistoryRevision {
+  readonly objectId: ObjectId;
+  readonly revisionId: RevisionId;
+  readonly sequence: number;
+  readonly parentRevisionId: RevisionId | null;
+  readonly deleted: boolean;
+  /** When the server committed it, in milliseconds since the epoch. */
+  readonly createdAt: number;
+  /** The path its manifest names. */
+  readonly path: string;
+  /** The plaintext size its manifest declares; null for a delete. */
+  readonly size: number | null;
+  /** The content blob it references now, with its epoch (pass it to `readRevision`); null for a delete. */
+  readonly content: ContentRef | null;
+}
+
+/** S2g: one page of a history, newest first; `next` is the `before` of the following page, null at the end. */
+export interface HistoryPage {
+  readonly revisions: readonly HistoryRevision[];
+  readonly next: number | null;
+}
+
 /** A PUT that exceeded its deadline (§12.6 UPLOAD_TIMEOUT): a failed attempt attributable to the object. */
 export const UPLOAD_TIMEOUT = "UPLOAD_TIMEOUT";
 
@@ -241,6 +267,12 @@ export interface SyncBackend {
   listRevisionsToReencrypt(after: string | null, limit: number): Promise<ReencryptPage>;
   /** §35.13: swaps one revision's blobs for the re-encrypted ones (idempotent). */
   reencryptRevision(input: ReencryptRevisionInput): Promise<ReencryptRevisionResult>;
+  /**
+   * S2g: one page of an object's unpruned revisions, newest first (`before`: the previous page's `next`,
+   * or null). A read: no capability needed (§11.3). Each manifest is opened, so `readRevision` with a
+   * listed revision's `content` reads it without the event feed.
+   */
+  listObjectRevisions(objectId: ObjectId, before: number | null, limit: number): Promise<HistoryPage>;
 }
 
 /**

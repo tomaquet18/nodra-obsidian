@@ -205,6 +205,11 @@ export interface ReencryptionProgress {
 export interface Opened {
   readonly store: VaultStore;
   readonly installation: InstallationState;
+  /**
+   * S2g: the vault's version history over the server, for any context (a read of "solo login", §11.3).
+   * Not the runner's tracked backend: a failed history read is the caller's to show, not a sync problem.
+   */
+  readonly history: Pick<SyncBackend, "listObjectRevisions" | "readRevision">;
 }
 
 export interface SyncClient {
@@ -436,7 +441,7 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
       const { epochId } = await http.getVaultState();
       await initVault(store, { vaultId, replicaId: auth.replicaId, epochId });
     }
-    return { store, backend, blobs: crypto, installation, replicaId: auth.replicaId };
+    return { store, backend, history: http, blobs: crypto, installation, replicaId: auth.replicaId };
   };
   const ensureOpen = () =>
     (opening ??= open().catch((e) => {
@@ -656,7 +661,7 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
       stealNext = true;
       void current?.stop(); // withdraws the queued request; `run` requests again with steal
     },
-    opened: () => ensureOpen().then(({ store, installation }) => ({ store, installation })),
+    opened: () => ensureOpen().then(({ store, installation, history }) => ({ store, installation, history })),
     acknowledgeOtherSyncTool() {
       const o = status.otherSyncTool;
       if (stopped || !halted || o === undefined) return;
@@ -724,6 +729,13 @@ export function noticeFor(event: { readonly kind: string; readonly detail?: stri
       const path = rest.join(" ") || "a file";
       if (reason === "UPLOAD_TIMEOUT_MAX") return `Nodra does not sync ${path}: the connection is too slow for this file. It is retried when the file changes.`;
       return `Nodra does not sync ${path}: it is larger than the plan's file limit.`;
+    }
+    case "notMaterialized": {
+      // §16.3: kept on the server only, never written on this device.
+      const [reason, ...rest] = detail.split(" ");
+      const path = rest.join(" ") || "a file";
+      if (reason === "HIDDEN_PATH") return `Nodra does not download ${path}: it is in a hidden folder (like .obsidian), where a synced file could run code in Obsidian. It stays on the server; rename it out of the hidden folder to get it here.`;
+      return `Nodra does not download ${path}: its path is too long for this disk. It stays on the server; a shorter name brings it here.`;
     }
     case "hold":
       if (!CONDITION_CODES.has(detail) || noticed.has(detail)) return null;

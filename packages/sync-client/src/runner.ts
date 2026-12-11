@@ -1,4 +1,4 @@
-import { canonicalizePath, project } from "@nodra/path-projection";
+import { canonicalizePath, isHiddenPath, project } from "@nodra/path-projection";
 import {
   type Action,
   type ClientFacts,
@@ -965,6 +965,9 @@ async function execute(c: Client, input: PlanInput, a: Exclude<Action, { kind: "
     const l = input.local.get(objectId);
     return l?.kind === "PRESENT" ? l.localCompareHash : "ABSENT";
   };
+  /** §16.3: why this device keeps a file only on the server, for the notice (controller.ts noticeFor). */
+  const notMaterialized = (path: string) =>
+    c.log?.({ kind: "notMaterialized", objectId: a.objectId, detail: `${isHiddenPath(path) ? "HIDDEN_PATH" : "LOCAL_PATH_TOO_LONG"} ${path}` });
   const physicalOf = (objectId: ObjectId): PhysicalPath | null => {
     const o = s().observations.get(objectId);
     return o?.kind === "PRESENT" ? o.physicalPath : null;
@@ -1016,11 +1019,15 @@ async function execute(c: Client, input: PlanInput, a: Exclude<Action, { kind: "
       else c.log?.({ kind: "cancel", objectId: e.objectId });
       return;
     }
-    case "markNotMaterialized":
-      await setSynced(a.objectId, remoteEntry(a.objectId, a.revisionId), new Map(s().observations).set(a.objectId, { kind: "NOT_MATERIALIZED" }));
+    case "markNotMaterialized": {
+      const r = remoteEntry(a.objectId, a.revisionId);
+      await setSynced(a.objectId, r, new Map(s().observations).set(a.objectId, { kind: "NOT_MATERIALIZED" }));
+      notMaterialized(r.path);
       return;
+    }
     case "removePhysical":
       await journaled(c, deleteEntry({ objectId: a.objectId, dest: a.from, expectedPrevFp: observedFp(a.objectId), newSynced: null, marksNotMaterialized: true }));
+      if (s().observations.get(a.objectId)?.kind === "NOT_MATERIALIZED") notMaterialized((s().facts.remote.get(a.objectId) ?? s().facts.synced.get(a.objectId))?.path ?? a.from);
       return;
     case "conflictCopy":
       await conflictCopy(c, a.objectId, localPath(a.objectId), remoteEntry(a.objectId, a.remoteRevisionId));

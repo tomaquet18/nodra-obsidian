@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_PORTABLE_PHYSICAL_PATH_BYTES, utf8Length } from "../src/paths.js";
-import { type ProjectionObject, project } from "../src/project.js";
+import { type ProjectionObject, isHiddenPath, project } from "../src/project.js";
 import { obj, oid } from "./helpers.js";
 
 const A = oid(1, "aaaaaaaa");
@@ -142,6 +142,19 @@ describe("§16.3 projection (§44.1 path cases, Annex B.1 Proyección)", () => {
     expect(utf8Length(a.physicalPath)).toBeGreaterThan(MAX_PORTABLE_PHYSICAL_PATH_BYTES);
     expect(a.notMaterialized).toBe("LOCAL_PATH_TOO_LONG");
     expect(p.files.get(B)!.physicalPath.endsWith("n (Nodra conflict bbbbbbbb).md")).toBe(true);
+  });
+
+  it("a path with a hidden segment (.obsidian, .trash, a dot file) is NOT_MATERIALIZED as HIDDEN_PATH; .nodra/ at the root is not", () => {
+    // Security: Obsidian runs the plugins under .obsidian/ with Node access; a synced object never lands there.
+    const hidden = [".obsidian/plugins/evil/main.js", ".obsidian/community-plugins.json", "notes/.trash/x.md", ".hidden.md", ".nodra/.x", "a/.nodra/y.md"];
+    const shown = ["notes/a.md", ".nodra/vault-settings.json", "a.b/c.md"];
+    const objects = [...hidden, ...shown].map((path, i) => obj(oid(i + 1, `${i}`.padStart(8, "0")), path, i + 1));
+    const p = project({ objects, untrackedFiles: [] });
+    expect(objects.map((o) => p.files.get(o.objectId)!.notMaterialized)).toEqual([...hidden.map(() => "HIDDEN_PATH"), ...shown.map(() => null)]);
+  });
+
+  it("isHiddenPath: a segment starting with a dot, except the root .nodra folder itself", () => {
+    expect([".obsidian/app.json", "x/.git/config", ".nodra/.y", "x/.nodra/y", ".nodra/vault-settings.json", "a.md", "a/b.c/d", ".nodra"].map(isHiddenPath)).toEqual([true, true, true, true, false, false, false, false]);
   });
 
   it("invalid logical paths are rejected, not projected", () => {

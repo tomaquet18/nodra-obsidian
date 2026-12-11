@@ -52,6 +52,17 @@ export const OBSIDIAN_MTIME_GRANULARITY_MS = 2000;
 const fail = (code: string, path: string) => Object.assign(new Error(`${code}: ${path}`), { code });
 
 /**
+ * Security: a synced write never lands on a hidden path. Obsidian runs each `main.js` under `.obsidian/plugins/` with
+ * Node access (and `.obsidian/community-plugins.json` says which), so a remote object named like that, from
+ * another replica, the web or a Managed-mode server, would be code execution on this device. The plugin
+ * never observes hidden paths, so it never needs to write one; the refusal is persistent: sync pauses and
+ * names the path instead of retrying.
+ */
+const refuseHidden = (path: string) => {
+  if (isHidden(strip(path))) throw Object.assign(new Error(`EACCES: Nodra does not write hidden paths (${path})`), { code: "EACCES" });
+};
+
+/**
  * `fileOf(path)`: the vault's in-memory file at `path` (`vault.getAbstractFileByPath`), whose object
  * identity is the §15 hint that follows a user's rename. Never persisted.
  *
@@ -84,11 +95,13 @@ export function obsidianFileSystem(
     },
     read: async (path) => new Uint8Array(await adapter.readBinary(path)),
     async write(path, data) {
+      refuseHidden(path);
       await requireFolder(parentOf(path));
       if ((await kind(path)) === "folder") throw fail("EISDIR", path);
       await adapter.writeBinary(path, bufferOf(data));
     },
     async rename(from, to) {
+      refuseHidden(to);
       if ((await kind(from)) !== "file") throw fail("ENOENT", from);
       await requireFolder(parentOf(to));
       if (await occupied(to, from)) throw fail("EEXIST", to);
@@ -96,6 +109,7 @@ export function obsidianFileSystem(
     },
     async replace(tmp, dest) {
       // NOTES question 115: DataAdapter.rename refuses an existing destination; see replacingRename.
+      refuseHidden(dest);
       if ((await kind(tmp)) !== "file") throw fail("ENOENT", tmp);
       await requireFolder(parentOf(dest));
       if ((await kind(dest)) === "folder") throw fail("EISDIR", dest);
@@ -110,6 +124,7 @@ export function obsidianFileSystem(
       return { files: l.files.map(strip).filter(isSyncedFile).sort(), folders: l.folders.map(strip).filter((p) => !isHidden(p)).sort() };
     },
     async mkdir(path) {
+      refuseHidden(path);
       // One level at a time: no assumption about whether the adapter's mkdir is recursive.
       const levels = path.split("/").map((_, i, parts) => parts.slice(0, i + 1).join("/"));
       for (const p of levels) {

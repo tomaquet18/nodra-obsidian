@@ -81,6 +81,11 @@ export const routes = {
     `/v1/vaults/${v}/revisions/reencrypt?${[...(after === null ? [] : [`after=${encodeURIComponent(after)}`]), ...(limit === undefined ? [] : [`limit=${limit}`])].join("&")}`,
   /** POST ReencryptRequest → ReencryptResponse (§35.13 reencryptRevision). */
   reencryptRevision: (v: string) => `/v1/vaults/${v}/revisions/reencrypt`,
+  /** GET ?before=&limit= → ObjectRevisionsResponse (S2g: one object's unpruned revisions, newest first). `o` is the object id. */
+  objectRevisions: (v: string, o: string, before: number | null, limit?: number) => {
+    const query = [...(before === null ? [] : [`before=${before}`]), ...(limit === undefined ? [] : [`limit=${limit}`])].join("&");
+    return `/v1/vaults/${v}/objects/${o}/revisions${query === "" ? "" : `?${query}`}`;
+  },
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -261,6 +266,36 @@ export const RevisionStatusResponse = z.object({
   revisions: z.array(z.object({ revisionId: Uuid, exists: z.boolean(), objectId: Uuid.optional(), sequence: Uint.optional() })),
 });
 export type RevisionStatusResponse = z.infer<typeof RevisionStatusResponse>;
+
+// ---------------------------------------------------------------------------
+// S2g listObjectRevisions: an object's version history, a read of "solo login" (§11.3) like listEvents.
+// It comes from object_revisions (pruned = false), not from the event feed, which is collected far
+// sooner than the plan's retention (§13.6, §10.6). Newest first; `before` is the previous page's `next`.
+
+/** The page size the client may ask for; the Worker clamps any other value into this range. */
+export const OBJECT_REVISIONS_PAGE_LIMIT = { min: 1, max: 100 } as const;
+
+export const ObjectRevisionsQuery = z.strictObject({ before: Decimal.optional(), limit: Decimal.optional() });
+
+/** One revision of the history: the fields of its REVISION event (§13.1) and when it was committed (ms). */
+export const ObjectRevision = z.object({
+  objectId: Uuid,
+  revisionId: Uuid,
+  sequence: Uint,
+  parentRevisionId: Uuid.nullable(),
+  deleted: z.boolean(),
+  createdSequence: Uint,
+  mutationId: Uuid,
+  manifestBlobId: Uuid,
+  manifestEpochId: Uuid,
+  contentBlobId: Uuid.nullable(),
+  contentEpochId: Uuid.nullable(),
+  createdAt: Uint,
+});
+export type ObjectRevision = z.infer<typeof ObjectRevision>;
+
+export const ObjectRevisionsResponse = z.object({ kind: z.literal("PAGE"), revisions: z.array(ObjectRevision), next: Uint.nullable() });
+export type ObjectRevisionsResponse = z.infer<typeof ObjectRevisionsResponse>;
 
 // ---------------------------------------------------------------------------
 // §35.13 history re-encryption: `listRevisionsToReencrypt` (a read, §11.3 "solo login") and

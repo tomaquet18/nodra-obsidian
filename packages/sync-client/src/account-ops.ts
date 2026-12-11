@@ -284,8 +284,11 @@ async function operate<T, U extends UnlockedAccount = OperationUnlock>(
   prove: (transport: AccountTransport, pins: AccountPins) => Promise<Unlocked<U>> = (transport, pins) => unlockAccount(transport, o.accountId, o.secrets, pins) as unknown as Promise<Unlocked<U>>,
 ): Promise<T> {
   const store = o.installation ?? installationStore(o);
-  const transport = o.transport ?? accountTransport(o);
   const identity = await requireTrusted(o);
+  // §24.2: this device's own capability goes with managedUnlock, so a Managed account opens without a
+  // recent sign-in for the device it already knows.
+  const device = trustedCapability(o, identity);
+  const transport = o.transport ?? accountTransport(o, device);
   await settle(o, identity, store); // §35.1: the saved bytes before any new security operation
   let builds = 0;
   let lastCode = "";
@@ -510,7 +513,7 @@ export interface SwitchToPrivatePreparation {
 export async function prepareSwitchToPrivate(o: SwitchToPrivateOptions): Promise<SwitchToPrivatePreparation> {
   const weak = encryptionPasswordProblem(o.password);
   if (weak !== null) throw new TrustError("WEAK_PASSWORD", weak);
-  await requireTrusted(o);
+  const identity = await requireTrusted(o);
   const pins = (await readAccountRows(o.installation ?? installationStore(o), o, [PINS])).rows.get(PINS) as AccountPins | undefined;
   if (pins === undefined) throw new TrustError("NOT_TRUSTED", "this installation holds no pins (§35.1 trusted client)");
   const fixed: { secretKey?: string; recoveryKeys?: RecoveryKeyPairs } = o.secretKey === undefined ? {} : { secretKey: o.secretKey };
@@ -530,7 +533,8 @@ export async function prepareSwitchToPrivate(o: SwitchToPrivateOptions): Promise
     return switched.value;
   };
   // Steps 1–5 now, for the kits; the bundle itself is built again at confirm from the view then in force.
-  const first = await build(await unlockAccount(o.transport ?? accountTransport(o), o.accountId, undefined, pins));
+  const device = trustedCapability(o, identity);
+  const first = await build(await unlockAccount(o.transport ?? accountTransport(o, device), o.accountId, undefined, pins)).finally(() => device.forget());
   fixed.secretKey = first.setupKit.accountSecretKeyText;
   fixed.recoveryKeys = first.recoveryKit.keys;
   return {

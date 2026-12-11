@@ -1,18 +1,24 @@
 import { type AdapterPort, NODRA_FOLDER } from "./fs.js";
 
-// The vault settings this plugin publishes for the other clients (§20.3): today only Obsidian's
-// "Default location for new attachments", so that Nodra Web puts a pasted image where this Obsidian
-// would. `.obsidian/` does not sync, so the value is written to `.nodra/vault-settings.json`, an ordinary
-// file of the vault: it syncs like a note, encrypted end to end (content blob, path inside the manifest,
-// §31), and the server never sees it. Nothing else from `.obsidian/` is ever published.
+// The vault settings this plugin publishes for the other clients (§20.3): Obsidian's "Default location for
+// new attachments", so that Nodra Web puts a pasted image where this Obsidian would, and, when those core
+// plugins are enabled, the Daily notes settings (folder, date format, template) and the Templates settings
+// (folder, date and time formats), so that the web opens today's note and inserts templates as this
+// Obsidian does. `.obsidian/` does not sync, so the values are written to `.nodra/vault-settings.json`, an
+// ordinary file of the vault: it syncs like a note, encrypted end to end (content blob, path inside the
+// manifest, §31), and the server never sees it. Nothing else from `.obsidian/` is ever published. Readers
+// ignore keys they do not know, so an older web or plugin keeps working with a newer file.
 //
-// No ping-pong between devices whose Obsidian settings differ: a device writes only when ITS setting
-// differs from the last value it published (kept on the device), or when the file is missing. A value
-// another device published is left alone until this device's own setting changes.
+// No ping-pong between devices whose Obsidian settings differ: a device writes only when ITS settings
+// differ from the last ones it published (kept on the device), or when the file is missing. Values another
+// device published are left alone until this device's own settings change.
 
 export const VAULT_SETTINGS_PATH = `${NODRA_FOLDER}/vault-settings.json`;
-/** Local storage key (per vault and device): the last value this device published. */
-export const PUBLISHED_KEY = "nodra-attachment-folder-published";
+/**
+ * Local storage key (per vault and device): the file this device last published. A new key: the one before
+ * held only the attachment folder, and is ignored (the file is written once more if it differs).
+ */
+export const PUBLISHED_KEY = "nodra-vault-settings-published";
 
 /** Obsidian's default: the vault root. */
 export const OBSIDIAN_DEFAULT_ATTACHMENT_FOLDER = "/";
@@ -28,29 +34,67 @@ export function attachmentFolderSetting(vault: unknown): string {
   return typeof value === "string" && value !== "" ? value : OBSIDIAN_DEFAULT_ATTACHMENT_FOLDER;
 }
 
-/** The file's exact bytes: one key, nothing else from Obsidian's configuration. */
-export const encodeVaultSettings = (attachmentFolderPath: string): Uint8Array => new TextEncoder().encode(`${JSON.stringify({ attachmentFolderPath })}\n`);
+export interface VaultSettings {
+  readonly attachmentFolderPath: string;
+  /** The Daily notes core plugin's settings, when it is enabled ("" is Obsidian's default for each). */
+  readonly dailyNotes?: { readonly folder: string; readonly format: string; readonly template: string };
+  /** The Templates core plugin's settings, when it is enabled. */
+  readonly templates?: { readonly folder: string; readonly dateFormat: string; readonly timeFormat: string };
+}
+
+/** An enabled core plugin's options (`app.internalPlugins.plugins[id].instance.options`, internal API); null when disabled or not exposed. */
+function corePluginOptions(app: unknown, id: string): Record<string, unknown> | null {
+  const plugin = (app as { internalPlugins?: { plugins?: Record<string, { enabled?: unknown; instance?: { options?: unknown } }> } }).internalPlugins?.plugins?.[id];
+  if (plugin?.enabled !== true) return null;
+  const options = plugin.instance?.options;
+  return typeof options === "object" && options !== null ? (options as Record<string, unknown>) : {};
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+/** What this Obsidian publishes: the attachment folder, and the enabled Daily notes and Templates settings (these keys only). */
+export function vaultSettingsOf(app: { readonly vault: unknown }): VaultSettings {
+  const daily = corePluginOptions(app, "daily-notes");
+  const templates = corePluginOptions(app, "templates");
+  return {
+    attachmentFolderPath: attachmentFolderSetting(app.vault),
+    ...(daily === null ? {} : { dailyNotes: { folder: str(daily["folder"]), format: str(daily["format"]), template: str(daily["template"]) } }),
+    ...(templates === null ? {} : { templates: { folder: str(templates["folder"]), dateFormat: str(templates["dateFormat"]), timeFormat: str(templates["timeFormat"]) } }),
+  };
+}
+
+/** The file's exact bytes, its keys in a fixed order: nothing else from Obsidian's configuration. */
+export const encodeVaultSettings = (s: VaultSettings): Uint8Array => {
+  const out: VaultSettings = {
+    attachmentFolderPath: s.attachmentFolderPath,
+    ...(s.dailyNotes === undefined ? {} : { dailyNotes: { folder: s.dailyNotes.folder, format: s.dailyNotes.format, template: s.dailyNotes.template } }),
+    ...(s.templates === undefined ? {} : { templates: { folder: s.templates.folder, dateFormat: s.templates.dateFormat, timeFormat: s.templates.timeFormat } }),
+  };
+  return new TextEncoder().encode(`${JSON.stringify(out)}\n`);
+};
 
 const same = (a: Uint8Array, b: Uint8Array) => a.byteLength === b.byteLength && a.every((x, i) => x === b[i]);
 
-/** Writes the setting when this device's value changed since it last published it, or the file is missing. True when it wrote. */
+/** Writes the settings when this device's changed since it last published them, or the file is missing. True when it wrote. */
 export async function publishVaultSettings(d: {
   readonly adapter: Pick<AdapterPort, "stat" | "mkdir" | "readBinary" | "writeBinary">;
-  readonly setting: string;
+  readonly settings: VaultSettings;
+  /** The file this device last published (its text), from PUBLISHED_KEY. */
   readonly lastPublished: string | null;
   readonly remember: (value: string) => void;
 }): Promise<boolean> {
-  const bytes = encodeVaultSettings(d.setting);
+  const bytes = encodeVaultSettings(d.settings);
+  const published = new TextDecoder().decode(bytes);
   const existing = await d.adapter.stat(VAULT_SETTINGS_PATH);
   if (existing?.type === "file") {
-    if (d.lastPublished === d.setting) return false;
+    if (d.lastPublished === published) return false;
     if (same(new Uint8Array(await d.adapter.readBinary(VAULT_SETTINGS_PATH)), bytes)) {
-      d.remember(d.setting);
+      d.remember(published);
       return false;
     }
   }
   if ((await d.adapter.stat(NODRA_FOLDER)) === null) await d.adapter.mkdir(NODRA_FOLDER);
   await d.adapter.writeBinary(VAULT_SETTINGS_PATH, bytes.slice().buffer);
-  d.remember(d.setting);
+  d.remember(published);
   return true;
 }

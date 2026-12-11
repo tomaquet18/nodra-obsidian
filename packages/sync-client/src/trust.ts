@@ -475,7 +475,10 @@ export async function openManagedSlot(transport: AccountTransport, account: Uint
   const spki = await exportEnvelopePublicKey(ephemeral.publicKey);
   const answer = await transport.managedUnlock(slot, spki);
   if (!answer.ok) {
-    if (answer.code === "REAUTH_REQUIRED") throw new TrustError("REAUTH_REQUIRED", "the recovery slot needs a login of the last 5 minutes (§35.7): log in again");
+    // §35.7 always; §24.2 for a device the account does not know yet (no live capability).
+    if (answer.code === "REAUTH_REQUIRED") {
+      throw new TrustError("REAUTH_REQUIRED", `${slot === "RECOVERY" ? "the recovery slot" : "opening the account on a new device"} needs a login of the last 5 minutes (§24.2, §35.7): log in again`);
+    }
     throw new TrustError("CONFIG_MISMATCH", "the verified root chain says this account is Managed, and the server says it holds no escrow (§3.6)");
   }
   let rewrap: EscrowRewrap;
@@ -663,14 +666,30 @@ export interface EnrollOptions extends TrustSession, IdbDeps {
 
 const base = (s: TrustSession) => s.baseUrl.replace(/\/+$/, "");
 
-export function accountTransport(s: TrustSession): AccountTransport {
+/**
+ * `device`: this installation's own capability, when it is a trusted client. §24.2: managedUnlock from a
+ * known device (a live Write Capability Token) needs no recent sign-in; from a new one it needs a sign-in
+ * of the last 5 minutes and is recorded. Without a token (none can be had: revoked, offline) the request
+ * goes with the session alone, as a new device's.
+ */
+export function accountTransport(s: TrustSession, device?: CapabilitySession): AccountTransport {
+  const unlockHeaders = async (): Promise<Record<string, string>> => {
+    if (device !== undefined) {
+      try {
+        return await device.headers();
+      } catch {
+        // No token to show: the session alone, which the Worker treats as a new device.
+      }
+    }
+    return await s.sessionHeaders();
+  };
   return {
     ...httpDirectory({ baseUrl: base(s), fetch: s.fetch, headers: s.sessionHeaders }),
-    // §24.2 / §35.7: the login session and nothing else (§11.3).
+    // §24.2 / §35.7: the login session, plus this device's capability when it has one (§11.3).
     async managedUnlock(slot, ephemeralSpki) {
       const res = await s.fetch(`${base(s)}${slot === "UNLOCK" ? P.managedUnlockRoutes.unlock : P.managedUnlockRoutes.recovery}`, {
         method: "POST",
-        headers: { ...(await s.sessionHeaders()), "content-type": "application/json" },
+        headers: { ...(await unlockHeaders()), "content-type": "application/json" },
         body: JSON.stringify({ ephemeralPublicKey: toHex(ephemeralSpki) } satisfies P.ManagedUnlockRequest),
       });
       const value: unknown = await res.json().catch(() => null);

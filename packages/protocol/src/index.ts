@@ -46,6 +46,11 @@ export const ERROR_STATUS = {
    */
   SECURITY_EVENT_NOT_FOUND: 404,
   PAYLOAD_TOO_LARGE: 413,
+  /**
+   * §24.2 / §11.3: the account's limit on managedUnlock (both slots) or on the two capability endpoints
+   * is spent for now; `Retry-After` says when to try again. prepareUpload keeps its own body (§11.1).
+   */
+  RATE_LIMITED: 429,
   INTERNAL: 500,
 } as const;
 export type ErrorCode = keyof typeof ERROR_STATUS;
@@ -732,6 +737,8 @@ export const SecurityEventType = z.enum([
   // §3.7 (ADR-023): a sign-in method linked to or unlinked from the account (the hourly comparison).
   "LOGIN_METHOD_LINKED",
   "LOGIN_METHOD_UNLINKED",
+  // §24.2: a Managed account opened by a device it does not know yet.
+  "MANAGED_UNLOCK",
 ]);
 export type SecurityEventType = z.infer<typeof SecurityEventType>;
 

@@ -49,7 +49,7 @@ import {
 import { type PanelActions, NodraPanelView, VIEW_TYPE_NODRA } from "./panel-view.js";
 import { UPGRADE_LABEL, planNotices, planView } from "./plan-text.js";
 import { type PluginSettings, DEFAULT_SETTINGS, apiFetch, loadSettings } from "./settings.js";
-import { PUBLISHED_KEY, attachmentFolderSetting, publishVaultSettings } from "./vault-settings.js";
+import { PUBLISHED_KEY, publishVaultSettings, vaultSettingsOf } from "./vault-settings.js";
 
 // The Nodra Obsidian plugin (§42): the sync client over the vault's DataAdapter, on the real §31 crypto,
 // against the API and Supabase project fixed at build (globals.d.ts). Everything is done from the Nodra
@@ -416,7 +416,7 @@ export default class NodraPlugin extends Plugin {
   }
 
   /**
-   * §20.3: Obsidian's attachment folder setting for the other clients (vault-settings.ts), only while this
+   * §20.3: Obsidian's attachment folder, Daily notes and Templates settings for the other clients (vault-settings.ts), only while this
    * vault syncs. A failure is retried at the next check.
    */
   private async publishVaultSettings(): Promise<void> {
@@ -426,7 +426,7 @@ export default class NodraPlugin extends Plugin {
       const last: unknown = this.app.loadLocalStorage(PUBLISHED_KEY);
       const wrote = await publishVaultSettings({
         adapter: this.app.vault.adapter,
-        setting: attachmentFolderSetting(this.app.vault),
+        settings: vaultSettingsOf(this.app),
         lastPublished: typeof last === "string" ? last : null,
         remember: (value) => this.app.saveLocalStorage(PUBLISHED_KEY, value),
       });

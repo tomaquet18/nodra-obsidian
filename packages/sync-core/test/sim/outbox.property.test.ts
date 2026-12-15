@@ -132,16 +132,28 @@ const converges = (v: Variant) =>
   });
 
 // (e) No local edit is lost: confirmed, on disk (conflict copies included), merged, or blocked with notice.
-const noEditLost = (v: Variant) =>
-  fc.property(worldArb, (spec) => {
-    const { world: w } = simulate(spec, v);
-    const confirmed = new Set([...w.server.revisions.values()].filter((r) => !r.deleted).map((r) => hash(r.content)));
-    const onDisk = new Set([...w.files.values()].map((f) => hash(f.content)));
-    const blocked = new Set(w.facts.blocked.map((b) => b.localCompareHash));
-    for (const h of w.log.userContents.values()) {
-      expect(confirmed.has(h) || onDisk.has(h) || w.log.mergedLocal.has(h) || blocked.has(h), h.slice(0, 40)).toBe(true);
-    }
-  });
+function expectNoEditLost(spec: WorldSpec, v: Variant): void {
+  const { world: w } = simulate(spec, v);
+  const confirmed = new Set([...w.server.revisions.values()].filter((r) => !r.deleted).map((r) => hash(r.content)));
+  const onDisk = new Set([...w.files.values()].map((f) => hash(f.content)));
+  const blocked = new Set(w.facts.blocked.map((b) => b.localCompareHash));
+  for (const h of w.log.userContents.values()) {
+    expect(confirmed.has(h) || onDisk.has(h) || w.log.mergedLocal.has(h) || blocked.has(h), h.slice(0, 40)).toBe(true);
+  }
+}
+const noEditLost = (v: Variant) => fc.property(worldArb, (spec) => expectNoEditLost(spec, v));
+/**
+ * Counterexample of (e) from the 0.8.4 release CI (seed 1543423330, NOTES question 450): a merge's
+ * temporary name is taken by a user file holding exactly the merged bytes before the exclusive creation.
+ */
+const tmpNameTaken = (): WorldSpec => {
+  const o = { path: "n.md", content: "", second: null, replica: "unseen", mod: "none", editContent: "", moveTarget: "moved.md" } as const;
+  return {
+    scenario: { objects: [o, o, o], localCreates: [{ path: "a:b.md", content: "" }], untracked: [], swap: true, merge: true },
+    seed: 2147483637,
+    big: false,
+  };
+};
 /** Broken: the remote side wins instead of a conflict copy. */
 const remoteWins: Variant = {
   planner: (i) =>
@@ -210,6 +222,10 @@ describe("outbox, mutations and crashes under faults (§12, §44.5)", () => {
     holdsAndDetects(noEditLost(REAL), noEditLost(remoteWins));
   }, T);
 
+  it("(e) regression (question 450): a user file at the temporary's name is never deleted, even with the exact final bytes", () => {
+    expectNoEditLost(tmpNameTaken(), REAL);
+  });
+
   it("(f) PENDING uploads never leak (write-ahead attempts) and none remain after convergence", () => {
     holdsAndDetects(noLeakedPending(REAL), noLeakedPending({ planner: plan, prepareBeforePersist: true }));
   }, T);
@@ -255,7 +271,7 @@ describe("outbox, mutations and crashes under faults (§12, §44.5)", () => {
         if (w.facts.blocked.some((b) => b.reason === "UPLOAD_TIMEOUT_MAX")) seen.uploadTimeoutMax++;
         if ([...w.server.blobs.values()].some((b) => b.state === "DELETING")) seen.releases++;
       }),
-      { numRuns: runs(30, 150), seed: 20260921 },
+      { numRuns: runs(40, 150), seed: 20260921 },
     );
     for (const [k, v] of Object.entries(seen)) expect(v, k).toBeGreaterThan(SIM ? 3 : 0);
   }, T);

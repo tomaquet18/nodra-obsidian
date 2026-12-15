@@ -495,8 +495,13 @@ function importRecovery(w: World, path: string, provable: boolean): void {
   w.log.recoveries++;
 }
 
-/** Cancels the open entry; its temporary is deleted only if provably ours (§15). */
-function cancelEntry(w: World, variant: Variant): void {
+/**
+ * Cancels the open entry; its temporary is deleted only if provably ours (§15). `tmpIsOurs` is false
+ * when the exclusive creation of the temporary failed (§15 step 2): whatever sits at that path was
+ * never written by this entry, so it is left alone (a stray, kept as a recovery note), even when its
+ * bytes equal final_fp.
+ */
+function cancelEntry(w: World, variant: Variant, tmpIsOurs = true): void {
   const e = w.journal!;
   w.journal = null;
   if (e.kind !== "WRITE") return;
@@ -509,6 +514,7 @@ function cancelEntry(w: World, variant: Variant): void {
     w.identity.delete(e.objectId);
     w.bound.delete(e.objectId);
   }
+  if (!tmpIsOurs) return;
   const tp = tmpPath(e);
   const file = w.files.get(tp);
   if (!file || file.owner !== null) return;
@@ -578,7 +584,7 @@ function runEntry(w: World, variant: Variant, e: JournalEntry): void {
       return;
     }
     const tp = tmpPath(e);
-    if (occupiedKey(w, tp)) return cancelEntry(w, variant); // 2. exclusive creation failed
+    if (occupiedKey(w, tp)) return cancelEntry(w, variant, false); // 2. exclusive creation failed: not ours
     if (crashNow(w, "tmpPartial")) {
       w.files.set(tp, newFile(w, null, content.slice(0, Math.floor(random(w) * content.length)), "client")); // partial write
       w.log.partialWrites++;

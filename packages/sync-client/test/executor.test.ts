@@ -314,6 +314,21 @@ describe("temporaries and folders", () => {
     expect(e.tmpName).not.toBe("nodra-tmp-00000001");
   });
 
+  it("bug (Q450): a file that takes the temporary's name before the exclusive creation is never deleted, even with the exact final bytes", async () => {
+    const r = await rig();
+    const e = await writeEntry(r.shell, { objectId: "o1", dest: "n.md", expectedPrevFp: "ABSENT", content: utf8("merged"), newSynced: null, logicalPath: "n.md" });
+    const tp = e.tmpName!;
+    // The user creates a file at that exact name between the plan and step 2, holding exactly final_fp.
+    r.disk.beforeOp = (op) => {
+      if (op === "stat" && r.shell.state.journal !== null && !r.disk.files.has(tp)) r.disk.userWrite(tp, "merged");
+    };
+    expect(await runEntry(r.shell, e)).toBe("CANCEL");
+    r.disk.beforeOp = null;
+    expect(r.disk.files.get(tp)?.content).toBe("merged");
+    expect(r.disk.files.has("n.md")).toBe(false);
+    expect((await r.persisted()).journal).toBeNull();
+  });
+
   it("bug (e2e livelock, Q33): an EMPTY folder whose name collides with the target (case variant) is removed; a non-empty one blocks", async () => {
     const r = await rig(withObject("o1", "a.md", "A"));
     r.disk.userWrite("a.md", "A");

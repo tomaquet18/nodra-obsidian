@@ -360,7 +360,9 @@ export async function runEntry(shell: Shell, entry: ClientJournalEntry): Promise
       const inPlace = e.expectedPrevFp !== "ABSENT";
       await clearEmptyBlockers(shell, e.destPath);
       if (!(await isFree(shell, e.destPath, e.destPath, inPlace)) || !(await ensureParent(shell, e.destPath))) return cancel(shell);
-      if ((await shell.fs.stat(tp)) !== null) return cancel(shell); // 2. exclusive creation
+      // 2. exclusive creation. A file already at the name was never written by this entry: it is left alone
+      // (a stray, kept as a recovery note), even when its bytes equal final_fp (NOTES question 450).
+      if ((await shell.fs.stat(tp)) !== null) return cancel(shell, false, false);
       if (!(await guarded(() => shell.fs.write(tp, e.content!), () => folderExists(shell, tp)))) return cancel(shell);
       await commit(shell, { ...shell.state, journal: { ...e, tmpCreated: true } }); // 3. own transaction
       // 4. re-check the destination (content, a folder at it, a file at an ancestor) and our temporary.
@@ -471,11 +473,12 @@ async function close(shell: Shell): Promise<void> {
 /**
  * Cancels the open entry; its temporary is deleted only if provably ours (§15), else recovered. The
  * temporary is dealt with BEFORE the entry is cleared: a crash in between replays the cancel, instead
- * of leaving our own temporary as a stray that would become a recovery note.
+ * of leaving our own temporary as a stray that would become a recovery note. `tmpMayBeOurs` is false
+ * when the exclusive creation of the temporary failed: the file at that name is not touched at all.
  */
-async function cancel(shell: Shell, possiblyReplaced = false): Promise<"CANCEL"> {
+async function cancel(shell: Shell, possiblyReplaced = false, tmpMayBeOurs = true): Promise<"CANCEL"> {
   const e = shell.state.journal!;
-  if (e.kind === "WRITE") {
+  if (e.kind === "WRITE" && tmpMayBeOurs) {
     const tp = tmpPath(e);
     const st = await shell.fs.stat(tp);
     if (st?.type === "file") {

@@ -207,7 +207,7 @@ export class NodraPanelView extends ItemView {
   /** ADR-024: one way in, Nodra Web in the system browser, back through obsidian://nodra-auth (login.ts `pluginBrowserSignIn`). */
   private signInForm(el: HTMLElement, problem: string | null): void {
     el.createEl("h4", { text: "Sign in to Nodra" });
-    el.createEl("p", { text: "Your browser opens Nodra Web: sign in there (email and password, or GitHub), then allow Nodra for Obsidian. Your browser then sends you back here." });
+    el.createEl("p", { text: "Your browser opens Nodra Web: sign in there (email and password, Google or GitHub), then allow Nodra for Obsidian. Your browser then sends you back here." });
     if (problem !== null) el.createEl("p", { text: problem, cls: ["nodra-panel-problem", "mod-warning"] });
     new Setting(el).addButton((b) =>
       b

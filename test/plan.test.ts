@@ -6,7 +6,7 @@ import {
   type NoticeStore,
   TRIAL_NOTIFIED_KEY,
   formatMB,
-  founderOfferMessage,
+  trialLastDaysMessage,
   planNotices,
   planView,
   trialDaysLeft,
@@ -145,23 +145,13 @@ describe("the trial", () => {
     expect(planNotices({ usage: changed, notSynced: [], now: NOW, store: memoryStore() })).toEqual(["Your trial ends in 4 days. You have 812 files and 143 MB; Free syncs 1000 files and 300 MB."]);
   });
 
-  it("day 12 (2 days left): the founder price only while the served offer is open, with the served prices; otherwise a plain reminder", () => {
+  it("day 12 (2 days left): a plain reminder, with no founder text and no price", () => {
     expect(trialMilestone(2)).toBe("day12");
     expect(trialMilestone(1)).toBe("day12");
-    const OPEN = { open: true as const, prices: { EUR: { month: "3.99", year: "38.99" }, USD: { month: "3.99", year: "38.99" } }, maxSubscriptions: 300, until: "2027-03-31T22:00:00.000Z" };
-    expect(planView({ usage: trial(2, { founderOffer: OPEN }), notSynced: [], now: NOW })).toMatchObject({
-      trialMessage:
-        "Your trial ends in 2 days. Keep Pro at the founder price: €3.99/month or €38.99/year, VAT included ($3.99 / $38.99 + tax), for the first 300 subscribers or until 31 March 2027, whichever comes first, locked while your subscription stays active. See it in Nodra Web.",
-      upgrade: true,
-    });
-    // Other served terms, other words.
-    const other = { ...OPEN, maxSubscriptions: 500, until: "2027-06-30T22:00:00.000Z" };
-    expect(planView({ usage: trial(2, { founderOffer: other }), notSynced: [], now: NOW })!.trialMessage).toContain("for the first 500 subscribers or until 30 June 2027, whichever comes first");
-    for (const usage of [trial(2, { founderOffer: { open: false } }), trial(2, { founderOffer: null }), trial(2)]) {
-      const message = planView({ usage, notSynced: [], now: NOW })!.trialMessage!;
-      expect(message).toBe("Your trial ends in 2 days. Upgrade to Pro in Nodra Web to keep syncing without Free's limits.");
-      expect(message).not.toMatch(/founder|\d\.\d\d|€|\$/);
-    }
+    const message = planView({ usage: trial(2), notSynced: [], now: NOW })!.trialMessage!;
+    expect(message).toBe("Your trial ends in 2 days. Upgrade to Pro in Nodra Web to keep syncing without Free's limits.");
+    expect(message).not.toMatch(/founder|\d\.\d\d|€|\$/i);
+    expect(planView({ usage: trial(2), notSynced: [], now: NOW })).toMatchObject({ upgrade: true });
   });
 
   it("each milestone is told once per trial (persisted), never again on later statuses", () => {
@@ -171,7 +161,7 @@ describe("the trial", () => {
     expect(at(4)).toEqual([trialEndingMessage(4, trial(5), null)]);
     expect(at(4)).toEqual([]);
     expect(at(3)).toEqual([]);
-    expect(at(2)).toEqual([founderOfferMessage(2, null)]);
+    expect(at(2)).toEqual([trialLastDaysMessage(2)]);
     expect(at(1)).toEqual([]);
     expect(store.data.get(TRIAL_NOTIFIED_KEY)).toEqual([`${trial(5).trialEndsAt}:day10`, `${trial(5).trialEndsAt}:day12`]);
   });

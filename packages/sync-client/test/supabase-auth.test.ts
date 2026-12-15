@@ -361,6 +361,22 @@ describe("supabaseAuth", () => {
       expect(new URL(url).searchParams.get("prompt")).toBe("select_account");
     });
 
+    it("Google: the same PKCE flow; its identity is the `google` login method, beside the password when its verified email links", async () => {
+      const { auth: owner, gotrue } = client();
+      await owner.signUp(EMAIL, PASSWORD);
+      const ownerId = await owner.userId();
+      await owner.signOut();
+
+      const auth = client({ gotrue }).auth;
+      const { url } = await auth.startOAuth({ provider: "google", redirectTo: CALLBACK, selectAccount: true });
+      const u = new URL(url);
+      expect(u.searchParams.get("provider")).toBe("google");
+      expect(u.searchParams.get("prompt")).toBe("select_account");
+      await auth.exchangeCode(codeOf(await gotrue.authorize(url, { providerUserId: "g-2002", email: EMAIL, verified: true })));
+      expect(await auth.userId()).toBe(ownerId);
+      expect([...(await auth.loginMethods())].sort()).toEqual(["google", "password"]);
+    });
+
     it.each([
       ["a code redeemed twice", "twice"],
       ["a code in a client that holds no verifier (another browser, storage cleared)", "elsewhere"],

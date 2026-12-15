@@ -298,3 +298,11 @@ describe("S2g listObjectRevisions", () => {
     expect(P.ObjectRevisionsResponse.safeParse(value).success).toBe(false);
   });
 });
+
+describe("BillingState after the founder offer was withdrawn", () => {
+  it("ignores a stray founderOffer from an older server: the parsed state has no such field", () => {
+    const billing = { plan: "PRO", interval: "YEAR", currency: "EUR", status: "active", currentPeriodEndsAt: null, cancelAt: null, pastDue: false, retentionGraceUntil: null, limits: { quotaBytes: 1, maxBlobBytes: 1, maxVaults: 10, maxPlugins: 100, historyRetentionDays: 90 }, usage: { bytes: 0, vaults: 1 } };
+    const parsed = P.BillingState.parse({ ...billing, founderOffer: { open: true, prices: {}, maxSubscriptions: 300, until: "2027-03-31T22:00:00.000Z" } });
+    expect(parsed).not.toHaveProperty("founderOffer");
+  });
+});

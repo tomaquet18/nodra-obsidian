@@ -39,7 +39,7 @@ Private mode is end-to-end encrypted.
 
 | | **Free** | **Pro** |
 |---|---|---|
-| Price | €0, forever | €5.99/month or €58.99/year |
+| Price | €0, forever | €3.99/month or €38.99/year |
 | Files and storage | 750 files or 200 MB, whichever comes first | Unlimited (fair use) |
 | Vaults | 1 | Unlimited |
 | Desktop installations of the plugin | 1 | Unlimited |

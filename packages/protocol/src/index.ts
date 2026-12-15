@@ -865,22 +865,6 @@ export const FreeLimits = z.object({
 });
 export type FreeLimits = z.infer<typeof FreeLimits>;
 
-/** A price pair as configured list prices ("3.99"): EUR includes VAT, USD is before tax (§40). */
-const IntervalPrices = z.object({ month: z.string(), year: z.string() });
-/** The founder offer (S6): open, with its prices, or closed. */
-export const FounderOfferState = z.discriminatedUnion("open", [
-  z.object({
-    open: z.literal(true),
-    prices: z.object({ EUR: IntervalPrices, USD: IntervalPrices }),
-    /** The cap: for the first this-many subscriptions on a founder price. */
-    maxSubscriptions: Uint,
-    /** RFC 3339: the offer's exclusive end (its last day is the day before, in Europe/Madrid). */
-    until: z.string(),
-  }),
-  z.object({ open: z.literal(false) }),
-]);
-export type FounderOfferState = z.infer<typeof FounderOfferState>;
-
 /**
  * §22 `getBilling`: the plan and the subscription that grants it, from the cache. Dates are RFC 3339.
  * `limits` and `usage` (beyond §22's list) let the billing screen show usage against the plan.
@@ -906,15 +890,13 @@ export const BillingState = z.object({
    * from older servers.
    */
   freeLimits: FreeLimits.nullable().default(null),
-  /** Whether a new subscription gets the founder price now (the rule checkout uses), and its prices. Closed from older servers. */
-  founderOffer: FounderOfferState.default({ open: false }),
 });
 export type BillingState = z.infer<typeof BillingState>;
 
 export const BillingStateResponse = z.discriminatedUnion("ok", [z.object({ ok: z.literal(true), billing: BillingState }), BillingFailure]);
 export type BillingStateResponse = z.infer<typeof BillingStateResponse>;
 
-/** `amount` is the configured list price ("58.99"): EUR includes VAT, USD is before tax (§40). */
+/** `amount` is the configured list price ("38.99"): EUR includes VAT, USD is before tax (§40). */
 export const CheckoutResponse = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), transactionId: z.string(), checkoutUrl: z.string(), currency: BillingCurrency, amount: z.string() }),
   BillingFailure,

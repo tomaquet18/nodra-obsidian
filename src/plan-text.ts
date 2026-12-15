@@ -1,4 +1,4 @@
-import { type FounderOffer, type NotSyncedFile, type SyncUsage, founderTerms } from "@nodra/sync-client";
+import type { NotSyncedFile, SyncUsage } from "@nodra/sync-client";
 
 // The plan's words in the plugin (§12.6 v24, §40.2, ADR-026), all in one place and free of the `obsidian`
 // runtime: the usage line, the "not synced" marker and its notice, the trial's days left and its day-10 and
@@ -106,15 +106,9 @@ export function trialEndingMessage(daysLeft: number, u: SyncUsage, free: FreeLim
   return `Your trial ends in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}. ${have}; ${after}`;
 }
 
-/**
- * Day 12: the founder price while the server says the offer is open (GET /v1/billing `founderOffer`, the rule
- * checkout applies: its date and its subscription cap), with the served prices; otherwise a plain reminder.
- */
-export function founderOfferMessage(daysLeft: number, offer: FounderOffer | null | undefined): string {
-  const ends = `Your trial ends in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}.`;
-  if (offer?.open !== true) return `${ends} Upgrade to Pro in Nodra Web to keep syncing without Free's limits.`;
-  const { EUR, USD } = offer.prices;
-  return `${ends} Keep Pro at the founder price: €${EUR.month}/month or €${EUR.year}/year, VAT included ($${USD.month} / $${USD.year} + tax), ${founderTerms(offer)}, locked while your subscription stays active. See it in Nodra Web.`;
+/** Day 12 (2 days left): a plain reminder to upgrade in Nodra Web. */
+export function trialLastDaysMessage(daysLeft: number): string {
+  return `Your trial ends in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}. Upgrade to Pro in Nodra Web to keep syncing without Free's limits.`;
 }
 
 /** What the panel shows about the plan, or null when nothing is known yet. */
@@ -135,7 +129,7 @@ export function planView(o: { readonly usage: SyncUsage | undefined; readonly no
   if (u === undefined && notSynced.length === 0) return null;
   const days = trialDaysLeft(u?.trialEndsAt, o.now);
   const milestone = trialMilestone(days);
-  const trialMessage = u === undefined || days === null || milestone === null ? null : milestone === "day10" ? trialEndingMessage(days, u, freeOf(u, o.free)) : founderOfferMessage(days, u.founderOffer);
+  const trialMessage = u === undefined || days === null || milestone === null ? null : milestone === "day10" ? trialEndingMessage(days, u, freeOf(u, o.free)) : trialLastDaysMessage(days);
   return {
     usage: usageText(u),
     trial: days === null ? null : trialText(days),
@@ -186,7 +180,7 @@ export function planNotices(o: { readonly usage: SyncUsage | undefined; readonly
     if (!trialTold.includes(key)) {
       o.store.save(TRIAL_NOTIFIED_KEY, [...trialTold.filter((k) => k.startsWith(`${u.trialEndsAt}:`)), key]);
       const days = trialDaysLeft(u.trialEndsAt, o.now)!;
-      out.push(trialMilestone(days) === "day10" ? trialEndingMessage(days, u, freeOf(u, o.free)) : founderOfferMessage(days, u.founderOffer));
+      out.push(trialMilestone(days) === "day10" ? trialEndingMessage(days, u, freeOf(u, o.free)) : trialLastDaysMessage(days));
     }
   }
   return out;

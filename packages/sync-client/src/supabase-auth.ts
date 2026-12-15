@@ -55,8 +55,9 @@ export function verifierRouter(o: { readonly verifiers: AuthStorage; readonly re
   };
 }
 
-/** The OAuth providers Nodra offers (§3.7): GitHub now, Google later. */
-export type OAuthProvider = "github";
+/** The OAuth providers Nodra offers (§3.7): GitHub and Google, with the same design. */
+export type OAuthProvider = "github" | "google";
+const OAUTH_PROVIDERS: ReadonlySet<string> = new Set<OAuthProvider>(["github", "google"]);
 
 /** How a user can sign in (`user.identities`): an `email` identity is the password, a provider is itself. */
 export type LoginMethod = "password" | OAuthProvider;
@@ -108,7 +109,7 @@ export interface SupabaseAuth {
   /**
    * §3.7: starts a PKCE sign-in with `provider`. auth-js keeps the verifier in this client's storage;
    * the host opens `url` (a top-level navigation, or the system browser) and later hands the callback's
-   * `code` to `exchangeCode`. `selectAccount`: GitHub shows its account picker (re-authentication).
+   * `code` to `exchangeCode`. `selectAccount`: the provider shows its account picker (`prompt=select_account`, re-authentication).
    * `flowId`: auth-js's own id of this flow's verifier slot, for `exchangeCode`.
    */
   startOAuth(o: { readonly provider: OAuthProvider; readonly redirectTo: string; readonly selectAccount?: boolean }): Promise<{ readonly url: string; readonly flowId: string | null }>;
@@ -366,7 +367,7 @@ export function supabaseAuth(o: {
       const methods = new Set<LoginMethod>();
       for (const i of identities) {
         if (i.provider === "email") methods.add("password");
-        else if (i.provider === "github") methods.add("github");
+        else if (OAUTH_PROVIDERS.has(i.provider)) methods.add(i.provider as OAuthProvider);
       }
       return [...methods];
     },

@@ -1,4 +1,4 @@
-import type { FounderOfferState, FreeLimits as ProtocolFreeLimits } from "@nodra/protocol";
+import type { FreeLimits as ProtocolFreeLimits } from "@nodra/protocol";
 import type { ObjectId, OutboxEntry } from "@nodra/sync-core";
 import type { VaultState } from "./state.js";
 
@@ -49,28 +49,10 @@ export interface SyncUsage {
   readonly trialEndsAt: number | null;
   /** The account's free plan's limits (GET /v1/billing): what it drops to when the trial ends; null when not served. */
   readonly freeLimits?: FreeLimits | null;
-  /** The founder offer as served (GET /v1/billing); null when not served. */
-  readonly founderOffer?: FounderOffer | null;
 }
 
 /** A plan's limits as the server's plans row holds them (null max*: no limit). */
 export type FreeLimits = ProtocolFreeLimits;
-/** Open with its list prices ("3.99"; EUR VAT included, USD before tax) and its terms, or closed. */
-export type FounderOffer = FounderOfferState;
-
-/**
- * The founder offer's last day, in English, in Europe/Madrid ("31 March 2027"): `until` is its exclusive end,
- * so the last day is the Madrid date of the moment before it.
- */
-export function founderLastDay(until: string): string {
-  return new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Madrid", day: "numeric", month: "long", year: "numeric" }).format(new Date(Date.parse(until) - 1));
-}
-
-/** The served terms in words: "for the first 300 subscribers or until 31 March 2027, whichever comes first". */
-export function founderTerms(offer: Extract<FounderOffer, { open: true }>): string {
-  return `for the first ${offer.maxSubscriptions} subscribers or until ${founderLastDay(offer.until)}, whichever comes first`;
-}
-
 /** A revision of an outbox entry that creates its object (§12.5: no expected head, not a delete). */
 export const isCreation = (o: OutboxEntry["objects"][number]): boolean => o.expectedHeadRevisionId === null && !o.deleted;
 

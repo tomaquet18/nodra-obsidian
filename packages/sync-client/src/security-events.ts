@@ -138,7 +138,7 @@ const MESSAGES: Readonly<Record<SecurityEventType, string>> = {
   RECOVERY_REQUEST_VETOED: "A pending recovery request of your Nodra account was vetoed.",
   RECOVERY_REQUEST_CANCELLED: "A pending recovery request of your Nodra account was cancelled by whoever filed it.",
   LOGIN_METHOD_LINKED:
-    "A new sign-in method (such as GitHub) was linked to your Nodra account: whoever controls it can now sign in. If it was not you, someone controls an account with your email address: secure your email, then change your Nodra password.",
+    "A new sign-in method (such as Google or GitHub) was linked to your Nodra account: whoever controls it can now sign in. If it was not you, someone controls an account with your email address: secure your email, then change your Nodra password.",
   LOGIN_METHOD_UNLINKED: "A sign-in method was removed from your Nodra account. If it was not you, change your password.",
   MANAGED_UNLOCK:
     "Your Nodra account was opened on a new device or browser. If it was not you, change your password and secure your email, then revoke any device you do not recognize in Settings → Protection and devices.",

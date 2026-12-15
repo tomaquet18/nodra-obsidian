@@ -40,10 +40,10 @@ describe("httpBilling", () => {
   it("state with the session alone; checkout with the capability and the plan", async () => {
     const { c, sent } = client([
       { status: 200, body: { ok: true, billing: BILLING } },
-      { status: 200, body: { ok: true, transactionId: "txn_1", checkoutUrl: "https://nodranotes.com/checkout?_ptxn=txn_1", currency: "EUR", amount: "58.99" } },
+      { status: 200, body: { ok: true, transactionId: "txn_1", checkoutUrl: "https://nodranotes.com/checkout?_ptxn=txn_1", currency: "EUR", amount: "38.99" } },
     ]);
-    // A server from before S3 sends no withdrawableUntil: read as null; from before T8, no freeLimits (null) and no founderOffer (closed).
-    expect(await c.state()).toEqual({ ok: true, billing: { ...BILLING, withdrawableUntil: null, abandonedCheckout: null, freeLimits: null, founderOffer: { open: false } } });
+    // A server from before S3 sends no withdrawableUntil: read as null; from before T8, no freeLimits (null).
+    expect(await c.state()).toEqual({ ok: true, billing: { ...BILLING, withdrawableUntil: null, abandonedCheckout: null, freeLimits: null } });
     expect(await c.checkout("PRO", "YEAR")).toMatchObject({ ok: true, transactionId: "txn_1" });
     expect(sent.map((s) => [s.method, s.path, s.headers["nodra-write-capability"] ?? null, s.body ?? null])).toEqual([
       ["GET", billingRoutes.state, null, null],

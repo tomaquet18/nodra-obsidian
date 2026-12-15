@@ -59,7 +59,7 @@ export function bookmarksOf(raw: unknown, depth = 0): Bookmark[] {
   for (const i of raw as Record<string, unknown>[]) {
     if (typeof i !== "object" || i === null) continue;
     const title = typeof i["title"] === "string" && i["title"] !== "" ? { title: i["title"] } : {};
-    const str = (k: string) => (typeof i[k] === "string" ? (i[k] as string) : null);
+    const str = (k: string) => (typeof i[k] === "string" ? i[k] : null);
     switch (i["type"]) {
       case "file": {
         const path = str("path");

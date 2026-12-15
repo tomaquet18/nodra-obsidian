@@ -8,7 +8,7 @@ import type { ProtectionMode } from "./protection.js";
 import { reencryptPass } from "./reencrypt.js";
 import { CONDITION_CODES, failureOf, isStop, needsReenrollment } from "./retry.js";
 import type { ContentArrival } from "@nodra/sync-core";
-import { type FileRoom, type FounderOffer, type FreeLimits, type NotSyncedFile, type SyncUsage, heldCreations, notSyncedFiles } from "./plan-limit.js";
+import { type FileRoom, type FreeLimits, type NotSyncedFile, type SyncUsage, heldCreations, notSyncedFiles } from "./plan-limit.js";
 import { type Client, OtherSyncToolError, type ShownArrival, activeHold, newMemory, releaseHolds, retryAt } from "./runner.js";
 import { type SecurityAlert, type SecurityMonitor, httpSecurityEvents, securityMonitor } from "./security-events.js";
 import { type VaultStore, adoptReplica, initVault, loadVault, openVaultStore } from "./store.js";
@@ -74,8 +74,6 @@ export interface PlanLimits {
   readonly trialEndsAt?: number | null;
   /** GET /v1/billing `freeLimits`: the account's free plan's limits, what it drops to; null when not served. */
   readonly freeLimits?: FreeLimits | null;
-  /** GET /v1/billing `founderOffer`; null when not served. */
-  readonly founderOffer?: FounderOffer | null;
 }
 
 export type SyncStatus = {
@@ -299,7 +297,6 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
         usedBytes: limits.usedBytes ?? null,
         trialEndsAt: limits.trialEndsAt ?? null,
         freeLimits: limits.freeLimits ?? null,
-        founderOffer: limits.founderOffer ?? null,
       };
     }
     if (active !== null) notSynced = notSyncedFiles(active.shell.state);

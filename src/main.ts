@@ -1,7 +1,7 @@
 // First: zod is jitless before any schema exists (zod-jitless.ts).
 import "./zod-jitless.js";
 import { type AccountSecrets, accountNotSetUp } from "@nodra/sync-client";
-import { type App, type EventRef, FileSystemAdapter, Modal, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, type TAbstractFile } from "obsidian";
+import { type App, type EventRef, FileSystemAdapter, Modal, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, type TAbstractFile, requestUrl } from "obsidian";
 import { v7 as uuidv7 } from "uuid";
 import { type SecretStore, pluginAuthStorage } from "./auth-storage.js";
 import {
@@ -49,6 +49,7 @@ import {
 import { type PanelActions, NodraPanelView, VIEW_TYPE_NODRA } from "./panel-view.js";
 import { UPGRADE_LABEL, planNotices, planView } from "./plan-text.js";
 import { type PluginSettings, DEFAULT_SETTINGS, apiFetch, loadSettings } from "./settings.js";
+import { PLUGIN_PAGE_URI, UPDATE_CHECK_INTERVAL_MS, latestVersion, versionToOffer } from "./update-check.js";
 import { PUBLISHED_KEY, publishVaultSettings, vaultSettingsOf } from "./vault-settings.js";
 
 // The Nodra Obsidian plugin (§42): the sync client over the vault's DataAdapter, on the real §31 crypto,
@@ -115,6 +116,8 @@ export default class NodraPlugin extends Plugin {
   private owning: Promise<Ownership> | null = null;
   private readonly unloading = new AbortController();
   private publishingSettings = false;
+  /** The version the new-version notice was shown for in this session (shown once per version and load). */
+  private offeredVersion: string | null = null;
 
   // What the panel shows (panel.ts `PanelFacts`): facts about the plugin, in memory only.
   private phase: PluginPhase = { kind: "starting" };
@@ -221,6 +224,9 @@ export default class NodraPlugin extends Plugin {
       this.registerInterval(window.setInterval(() => void this.publishVaultSettings(), VAULT_SETTINGS_CHECK_MS));
       void this.firstRun();
       void this.restart();
+      // The new-version notice (update-check.ts): now, then once a day.
+      void this.checkForUpdate();
+      this.registerInterval(window.setInterval(() => void this.checkForUpdate(), UPDATE_CHECK_INTERVAL_MS));
     });
   }
 
@@ -239,6 +245,31 @@ export default class NodraPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
+  }
+
+  /**
+   * A newer release than the installed one (update-check.ts): a notice whose "Update" opens Nodra's page
+   * in Community plugins, where Obsidian's own Update button installs it, and whose "Later" stops the
+   * notice for that version. Nothing is shown when it is turned off in the settings or the check fails.
+   */
+  async checkForUpdate(): Promise<void> {
+    if (!this.settings.updateNotices) return;
+    const latest = await latestVersion((url) => requestUrl({ url, throw: false }));
+    const installed = this.manifest.version;
+    const version = versionToOffer({ installed, latest, dismissed: this.settings.skippedVersion });
+    if (version === null || version === this.offeredVersion || this.unloading.signal.aborted || !this.settings.updateNotices) return;
+    this.offeredVersion = version;
+    const notice = new Notice(`Nodra ${version} is available. You have ${installed}.`, 0);
+    const buttons = notice.messageEl.createDiv({ cls: "nodra-update-buttons" });
+    buttons.createEl("button", { text: "Update", cls: "mod-cta" }).addEventListener("click", () => {
+      notice.hide();
+      window.open(PLUGIN_PAGE_URI);
+    });
+    buttons.createEl("button", { text: "Later" }).addEventListener("click", () => {
+      notice.hide();
+      this.settings = { ...this.settings, skippedVersion: version };
+      void this.saveSettings();
+    });
   }
 
   /** The Nodra panel in the right sidebar: the one already open, or a new one; then shown. */
@@ -966,6 +997,15 @@ class NodraSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Nodra vault")
       .setDesc(vaultId === "" ? "Not chosen yet: asked in the Nodra panel after you sign in." : `${vaultId} (chosen once for this Obsidian vault).`);
+    new Setting(containerEl)
+      .setName("New version notices")
+      .setDesc("Show a notice when a new version of the plugin is released. It checks GitHub when Obsidian starts and once a day.")
+      .addToggle((t) =>
+        t.setValue(this.plugin.settings.updateNotices).onChange(async (value) => {
+          this.plugin.settings = { ...this.plugin.settings, updateNotices: value };
+          await this.plugin.saveSettings();
+        }),
+      );
     new Setting(containerEl)
       .setName("Restart sync")
       .setDesc("Stop and start syncing this vault again.")

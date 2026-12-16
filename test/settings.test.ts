@@ -9,11 +9,17 @@ const ID = "0123456789abcdef.access";
 const SECRET = "s3cr3t-0f-the-service-token-f00d";
 
 describe("plugin settings (data.json)", () => {
-  it("round-trip with exactly the vault choice and the two Access settings, nothing else", () => {
-    const settings: PluginSettings = { vaultId: "0190a4c2-0000-7000-8000-000000000001", accessClientId: ID, accessClientSecret: SECRET };
+  it("round-trip with exactly the vault choice, the two Access settings and the new-version notice's two, nothing else", () => {
+    const settings: PluginSettings = { vaultId: "0190a4c2-0000-7000-8000-000000000001", accessClientId: ID, accessClientSecret: SECRET, updateNotices: false, skippedVersion: "0.9.0" };
     const saved = JSON.parse(JSON.stringify(settings)) as unknown;
     expect(loadSettings(saved)).toEqual({ settings, rewrite: false });
-    expect(Object.keys(settings).sort()).toEqual(["accessClientId", "accessClientSecret", "vaultId"]);
+    expect(Object.keys(settings).sort()).toEqual(["accessClientId", "accessClientSecret", "skippedVersion", "updateNotices", "vaultId"]);
+  });
+
+  it("the new-version notice is on by default, and a setting of the wrong type falls back to it and is rewritten", () => {
+    expect(DEFAULT_SETTINGS.updateNotices).toBe(true);
+    expect(DEFAULT_SETTINGS.skippedVersion).toBe("");
+    expect(loadSettings({ vaultId: "v", updateNotices: "no", skippedVersion: 9 })).toEqual({ settings: { ...DEFAULT_SETTINGS, vaultId: "v" }, rewrite: true });
   });
 
   it("none, or one from before the Access settings, loads with the defaults", () => {
@@ -34,7 +40,7 @@ describe("plugin settings (data.json)", () => {
 
   it("anything else in data.json, or a field of the wrong type, is dropped and rewritten too", () => {
     expect(loadSettings({ vaultId: 7, refresh_token: "r", accessClientId: ID, accessClientSecret: SECRET })).toEqual({
-      settings: { vaultId: "", accessClientId: ID, accessClientSecret: SECRET },
+      settings: { ...DEFAULT_SETTINGS, accessClientId: ID, accessClientSecret: SECRET },
       rewrite: true,
     });
     expect(loadSettings("not an object")).toEqual({ settings: DEFAULT_SETTINGS, rewrite: true });

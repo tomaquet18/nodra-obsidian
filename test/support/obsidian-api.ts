@@ -89,12 +89,44 @@ export function setIcon(el: HTMLElement, icon: string): void {
 
 export class Notice {
   static readonly shown: string[] = [];
+  static readonly instances: Notice[] = [];
   readonly messageEl: HTMLElement = document.createElement("div");
-  constructor(message: string, _duration?: number) {
+  hidden = false;
+  constructor(
+    message: string,
+    readonly duration?: number,
+  ) {
     Notice.shown.push(message);
+    Notice.instances.push(this);
     this.messageEl.textContent = message;
   }
-  hide(): void {}
+  hide(): void {
+    this.hidden = true;
+  }
+}
+
+/** Obsidian's `requestUrl`: every URL asked is in `requestUrl.calls`; a test sets `requestUrl.answer` (default: offline). */
+export async function requestUrl(r: { url: string } | string): Promise<{ status: number; json: unknown }> {
+  const url = typeof r === "string" ? r : r.url;
+  requestUrl.calls.push(url);
+  return requestUrl.answer(url);
+}
+requestUrl.calls = [] as string[];
+requestUrl.answer = (_url: string): Promise<{ status: number; json: unknown }> => Promise.reject(new Error("offline"));
+
+class ToggleComponent {
+  readonly toggleEl: HTMLInputElement;
+  constructor(containerEl: HTMLElement) {
+    this.toggleEl = containerEl.createEl("input", { type: "checkbox" });
+  }
+  setValue(on: boolean) {
+    this.toggleEl.checked = on;
+    return this;
+  }
+  onChange(cb: (on: boolean) => unknown) {
+    this.toggleEl.addEventListener("change", () => void cb(this.toggleEl.checked));
+    return this;
+  }
 }
 
 class ButtonComponent {
@@ -188,6 +220,10 @@ export class Setting {
   }
   addText(cb: (t: TextComponent) => unknown) {
     cb(new TextComponent(this.controlEl));
+    return this;
+  }
+  addToggle(cb: (t: ToggleComponent) => unknown) {
+    cb(new ToggleComponent(this.controlEl));
     return this;
   }
 }

@@ -62,6 +62,7 @@ The plugin connects only to:
 
 - `api.nodranotes.com`: the Nodra API, which stores and serves your encrypted vault.
 - `zlsckqzllncgreukxhqt.supabase.co`: Nodra's sign-in service (Supabase Auth), to finish the browser sign-in and renew your session.
+- `api.github.com`: once when Obsidian starts and once a day, to read the latest release of this plugin and show a notice when there is a new version. Nothing about you or your vault is sent. You can turn it off in the plugin's settings (New version notices). The plugin never updates itself: the Update button in the notice opens the plugin's page in Community plugins, where Obsidian installs the update.
 
 You sign in on Nodra Web in your browser, so the plugin never sees your password. The session is kept in Obsidian's secret storage, outside your vault. The plugin sends **no telemetry and no analytics**. Nodra's servers see your account, your requests (IP address and time) and your encrypted vault data; see the [privacy policy](https://nodranotes.com/privacy).
 

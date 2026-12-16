@@ -3,7 +3,7 @@ import { InstallationOtherAccountError, SessionError, TrustError } from "@nodra/
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SyncDeps, SyncStatus } from "../src/controller.js";
 import { VIEW_TYPE_NODRA } from "../src/panel-view.js";
-import { App, Modal, Notice } from "./support/obsidian-api.js";
+import { App, Modal, Notice, requestUrl } from "./support/obsidian-api.js";
 
 // main.ts over the fake `obsidian` runtime: the ribbon button and the right-sidebar view, the panel
 // opened once on the first run, the clickable status bar, and the panel's controls reaching the same
@@ -120,7 +120,7 @@ afterEach(() => {
 
 async function load(a = auth(), on = app, data: unknown = null) {
   m.pluginAuth.mockReturnValue(a);
-  const plugin = new NodraPlugin(on as never, { id: "nodra" } as never);
+  const plugin = new NodraPlugin(on as never, { id: "nodra", version: "0.8.6" } as never);
   (plugin as unknown as { data: unknown }).data = data;
   plugins.push(plugin);
   await plugin.onload();
@@ -731,5 +731,76 @@ describe("Reset local sync data (bug 2026-12-08: a same-account vault had no way
     [...Modal.opened.at(-1)!.contentEl.querySelectorAll("button")].find((b) => b.textContent === "Reset")!.click();
     await until(() => Notice.shown.some((n) => n.includes("Could not reset the local sync data: Error: blocked")), "the failure");
     await until(() => m.startSync.mock.calls.length === 2, "sync started again");
+  });
+});
+
+describe("the new-version notice (the plugin never updates itself: Obsidian's Update button does)", () => {
+  const release = (tag: string) => (requestUrl.answer = async () => ({ status: 200, json: { tag_name: tag, draft: false, prerelease: false } }));
+  const updateNotices = () => Notice.instances.filter((n) => n.messageEl.textContent?.startsWith("Nodra 0."));
+  const noticeButton = (n: Notice, text: string) => [...n.messageEl.querySelectorAll("button")].find((b) => b.textContent === text)!;
+  beforeEach(() => {
+    requestUrl.calls.length = 0;
+    requestUrl.answer = () => Promise.reject(new Error("offline"));
+    m.trustedPlugin.mockResolvedValue(null);
+  });
+
+  it("a newer release: a notice that stays, with Update opening Nodra's page in Community plugins", async () => {
+    release("0.8.7");
+    const before = updateNotices().length;
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    await load();
+    await until(() => updateNotices().length > before, "the notice");
+    expect(requestUrl.calls).toContain("https://api.github.com/repos/tomaquet18/nodra-obsidian/releases/latest");
+    const n = updateNotices().at(-1)!;
+    expect(n.messageEl.textContent).toContain("Nodra 0.8.7 is available. You have 0.8.6.");
+    expect(n.duration).toBe(0);
+    noticeButton(n, "Update").click();
+    expect(open).toHaveBeenCalledWith("obsidian://show-plugin?id=nodra");
+    expect(n.hidden).toBe(true);
+    // Update does not set the version aside: if it is not installed, the notice comes back.
+    expect(plugins.at(-1)!.settings.skippedVersion).toBe("");
+    open.mockRestore();
+  });
+
+  it("Later sets that version aside in data.json: no notice for it again, but one for the next", async () => {
+    release("0.8.7");
+    const before = updateNotices().length;
+    const { plugin } = await load();
+    await until(() => updateNotices().length > before, "the notice");
+    const n = updateNotices().at(-1)!;
+    noticeButton(n, "Later").click();
+    expect(n.hidden).toBe(true);
+    await until(() => (plugin as unknown as { data: { skippedVersion?: string } | null }).data?.skippedVersion === "0.8.7", "saved");
+    await plugin.checkForUpdate();
+    expect(updateNotices().length).toBe(before + 1);
+    release("0.8.8");
+    await plugin.checkForUpdate();
+    expect(updateNotices().at(-1)!.messageEl.textContent).toContain("Nodra 0.8.8 is available.");
+  });
+
+  it("shown once per version while Obsidian stays open, even though the check repeats each day", async () => {
+    release("0.8.7");
+    const before = updateNotices().length;
+    const { plugin } = await load();
+    await until(() => updateNotices().length > before, "the notice");
+    await plugin.checkForUpdate();
+    expect(updateNotices().length).toBe(before + 1);
+  });
+
+  it("no notice when the installed version is the latest, when offline, or when turned off in the settings (no request then)", async () => {
+    const before = updateNotices().length;
+    release("0.8.6");
+    const { plugin } = await load();
+    await until(() => requestUrl.calls.length === 1, "the check");
+    requestUrl.answer = () => Promise.reject(new Error("offline"));
+    await plugin.checkForUpdate();
+    expect(updateNotices().length).toBe(before);
+
+    requestUrl.calls.length = 0;
+    release("0.8.7");
+    const off = await load(auth(), new App(), { updateNotices: false });
+    await off.plugin.checkForUpdate();
+    expect(requestUrl.calls).toEqual([]);
+    expect(updateNotices().length).toBe(before);
   });
 });

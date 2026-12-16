@@ -153,20 +153,21 @@ function sessionOf(c: Connection): TrustSession {
  * Which Nodra vault this Obsidian vault syncs to, chosen ONCE: a folder synced to one vault and then
  * pointed at another would upload all its notes into the second as new files. The choice in the
  * settings is kept whatever the account lists (a vault that is gone answers VAULT_NOT_FOUND and sync
- * stops; it never falls back to another vault). With none: the only live vault is taken and
- * remembered; with several the user is asked; with none live there is nothing to sync.
+ * stops; it never falls back to another vault). With none, the user is always asked, even when the
+ * account has a single vault: a new Obsidian vault is usually meant for a new Nodra vault, and taking
+ * the only one silently mixed both. The panel offers the live vaults and "Create a new vault".
  */
-export type VaultChoice =
-  | { readonly kind: "SYNC"; readonly vaultId: string; readonly remember: boolean }
-  | { readonly kind: "ASK"; readonly vaults: readonly string[] }
-  | { readonly kind: "NONE" };
+export type VaultChoice = { readonly kind: "SYNC"; readonly vaultId: string } | { readonly kind: "ASK"; readonly vaults: readonly VaultOption[] };
+
+/** A live vault the user can choose, with the name Nodra Web gives it ("Vault N" in the account's order). */
+export interface VaultOption {
+  readonly vaultId: string;
+  readonly label: string;
+}
 
 export function chooseVault(chosen: string, vaults: AccountState["vaults"]): VaultChoice {
-  if (chosen !== "") return { kind: "SYNC", vaultId: chosen, remember: false };
-  const live = vaults.filter((v) => v.state === "ACTIVE").map((v) => v.vaultId);
-  if (live.length === 0) return { kind: "NONE" };
-  if (live.length === 1) return { kind: "SYNC", vaultId: live[0]!, remember: true };
-  return { kind: "ASK", vaults: live };
+  if (chosen !== "") return { kind: "SYNC", vaultId: chosen };
+  return { kind: "ASK", vaults: vaults.flatMap((v, i) => (v.state === "ACTIVE" ? [{ vaultId: v.vaultId, label: `Vault ${i + 1}` }] : [])) };
 }
 
 /**

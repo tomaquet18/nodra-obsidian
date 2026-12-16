@@ -131,7 +131,8 @@ export default class NodraPlugin extends Plugin {
     cancelBrowserSignIn: () => void this.browser?.cancel(),
     connect: (secrets) => this.connect(secrets),
     chooseVault: (vaultId) => this.chooseVault(vaultId),
-    createVault: () => void this.createVault(),
+    createVault: () => void this.createVault(false),
+    createAndChooseVault: () => void this.createVault(true),
     syncNow: () => this.syncNow(),
     pause: () => void this.controller?.pause(),
     resume: () => (this.controller ? this.controller.resume() : void this.restart()),
@@ -193,7 +194,7 @@ export default class NodraPlugin extends Plugin {
     this.addCommand({ id: "logout", name: "Sign out", callback: () => void this.logout() });
     this.addCommand({ id: "enroll", name: "Enroll this vault", callback: () => this.enrollDialog() });
     this.addCommand({ id: "devices", name: "Manage devices", callback: () => void this.devices() });
-    this.addCommand({ id: "create-vault", name: "Create a new vault", callback: () => void this.createVault() });
+    this.addCommand({ id: "create-vault", name: "Create a new vault", callback: () => void this.createVault(false) });
     this.addCommand({ id: "recover", name: "Recover the account", callback: () => void this.recoverDialog() });
     this.addCommand({ id: "veto-recovery", name: "Veto a pending recovery request", callback: () => void this.pendingRecovery(true) });
     this.addCommand({
@@ -362,12 +363,17 @@ export default class NodraPlugin extends Plugin {
     void this.checkProtection(conn);
     if (trusted.replica === null) return this.setPhase({ kind: "not-enrolled" });
     const choice = trusted.vault;
-    if (choice.kind === "NONE") return this.setPhase({ kind: "no-vault" });
     if (choice.kind === "ASK") {
-      this.setPhase({ kind: "choose-vault", vaults: choice.vaults });
+      // The plan's limit decides whether "Create and sync" is offered; unreadable, the create itself says why.
+      let createBlocked: string | null = null;
+      try {
+        createBlocked = (await pluginVaultLimit(conn)) ?? null;
+      } catch {
+        createBlocked = null;
+      }
+      this.setPhase({ kind: "choose-vault", vaults: choice.vaults, createBlocked });
       return void this.openPanel();
     }
-    if (choice.remember) await this.chooseVault(choice.vaultId, false);
     // §20.2: another sync tool on this folder holds sync until the user removes it or confirms (NOTES question 416).
     const held = await this.otherSyncTools();
     if (held.length > 0) return this.setPhase({ kind: "other-sync-tool", signals: held });
@@ -685,8 +691,13 @@ export default class NodraPlugin extends Plugin {
     ).open();
   }
 
-  /** §35.10, after the plan's limit (getRootState) and the device list that will be able to read it. */
-  private async createVault(): Promise<void> {
+  /**
+   * §35.10, after the plan's limit (getRootState) and the device list that will be able to read it.
+   * `link`: this Obsidian vault has no Nodra vault yet and syncs to the new one (the panel's "Create and
+   * sync"); otherwise it keeps the vault it chose and another Obsidian vault can choose the new one.
+   */
+  private async createVault(link: boolean): Promise<void> {
+    if (link && this.settings.vaultId !== "") return; // chosen once: never switched here
     const conn = await this.connection();
     if (conn === null) return;
     let active: number;
@@ -697,13 +708,27 @@ export default class NodraPlugin extends Plugin {
     } catch (e) {
       return void accountNotice("no new vault", e);
     }
-    await this.unlockDialog("Create a new Nodra vault", `Readable by the ${active} active device${active === 1 ? "" : "s"} of your account. This Obsidian vault keeps syncing to the vault it chose; another Obsidian vault can choose the new one.`, "Create", async (secrets) => {
-      try {
-        const vaultId = await createVaultFromPlugin({ ...conn, secrets });
-        new Notice(`Nodra: vault ${vaultId} created.`);
-      } catch (e) {
-        new Notice(`Nodra: the vault was not created: ${String(e)}`, 0);
+    const readable = `Readable by the ${active} active device${active === 1 ? "" : "s"} of your account.`;
+    const text = link ? `${readable} This Obsidian vault syncs to it.` : `${readable} This Obsidian vault keeps syncing to the vault it chose; another Obsidian vault can choose the new one.`;
+    await this.unlockDialog("Create a new Nodra vault", text, link ? "Create and sync" : "Create", async (secrets) => {
+      if (link) {
+        this.busy = "create";
+        this.changed();
       }
+      let vaultId: string;
+      try {
+        vaultId = await createVaultFromPlugin({ ...conn, secrets });
+      } catch (e) {
+        return void new Notice(`Nodra: the vault was not created: ${String(e)}`, 0);
+      } finally {
+        if (link) {
+          this.busy = null;
+          this.changed();
+        }
+      }
+      if (!link) return void new Notice(`Nodra: vault ${vaultId} created.`);
+      new Notice("Nodra: new vault created. Starting sync.");
+      await this.chooseVault(vaultId);
     });
   }
 
@@ -940,7 +965,7 @@ class NodraSettingTab extends PluginSettingTab {
     const { vaultId } = this.plugin.settings;
     new Setting(containerEl)
       .setName("Nodra vault")
-      .setDesc(vaultId === "" ? "Not chosen yet: asked when sync starts if your account has several." : `${vaultId} (chosen once for this Obsidian vault).`);
+      .setDesc(vaultId === "" ? "Not chosen yet: asked in the Nodra panel after you sign in." : `${vaultId} (chosen once for this Obsidian vault).`);
     new Setting(containerEl)
       .setName("Restart sync")
       .setDesc("Stop and start syncing this vault again.")

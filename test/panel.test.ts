@@ -54,11 +54,10 @@ describe("signed in, this vault not connected", () => {
   it("revoked (§18.3, §35.8): the connect screen again, marked as a reconnection", () => {
     expect(syncing({ kind: "error", detail: "revoked", code: "RECIPIENT_REVOKED", reenroll: true })).toMatchObject({ kind: "connect", again: true });
   });
-  it("several Nodra vaults: the choice, with their ids", () => {
-    expect(panelState(facts({ kind: "choose-vault", vaults: ["v1", "v2"] }))).toEqual({ kind: "choose-vault", email: "ana@example.test", vaults: ["v1", "v2"] });
-  });
-  it("no vault yet: finish the account in Nodra Web", () => {
-    expect(panelState(facts({ kind: "no-vault" }))).toEqual({ kind: "no-vault", email: "ana@example.test" });
+  it("no Nodra vault chosen: the choice, with the account's vaults and whether a new one can be created", () => {
+    const vaults = [{ vaultId: "v1", label: "Vault 1" }];
+    expect(panelState(facts({ kind: "choose-vault", vaults, createBlocked: null }))).toEqual({ kind: "choose-vault", email: "ana@example.test", vaults, createBlocked: null, busy: false });
+    expect(panelState(facts({ kind: "choose-vault", vaults: [], createBlocked: "the plan allows 1 vault" }, { busy: "create" }))).toMatchObject({ createBlocked: "the plan allows 1 vault", busy: true });
   });
 });
 
@@ -187,8 +186,7 @@ describe("the status bar text follows the panel", () => {
   it("one short word per screen", () => {
     expect(statusBarText(panelState(facts({ kind: "signed-out" }, { email: null })))).toBe("Nodra: signed out");
     expect(statusBarText(panelState(facts({ kind: "not-enrolled" })))).toBe("Nodra: not connected");
-    expect(statusBarText(panelState(facts({ kind: "choose-vault", vaults: [] })))).toBe("Nodra: not connected");
-    expect(statusBarText(panelState(facts({ kind: "no-vault" })))).toBe("Nodra: not connected");
+    expect(statusBarText(panelState(facts({ kind: "choose-vault", vaults: [], createBlocked: null })))).toBe("Nodra: not connected");
     expect(statusBarText(panelState(facts({ kind: "starting" })))).toBe("Nodra: starting");
     expect(statusBarText(syncing({ kind: "idle" }))).toBe("Nodra: synced");
     expect(statusBarText(syncing({ kind: "syncing" }))).toBe("Nodra: syncing");

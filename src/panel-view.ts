@@ -18,7 +18,10 @@ export interface PanelActions {
   /** §35.4 for this installation; the secrets only on a Private account. */
   connect(secrets: AccountSecrets | undefined): Promise<void>;
   chooseVault(vaultId: string): Promise<void>;
+  /** §35.10 from the account section: a new Nodra vault for another Obsidian vault; this one keeps its own. */
   createVault(): void;
+  /** §35.10, then this Obsidian vault syncs to the new vault (no vault chosen yet). */
+  createAndChooseVault(): void;
   syncNow(): void;
   pause(): void;
   resume(): void;
@@ -110,22 +113,7 @@ export class NodraPanelView extends ItemView {
         this.connectForm(el, s);
         return this.account(el, s.email, s.protection, false);
       case "choose-vault":
-        el.createEl("h4", { text: "Choose the Nodra vault" });
-        el.createEl("p", { text: "This Obsidian vault will sync to the one you choose, for good: pointing it at another later would mix both." });
-        for (const [i, vaultId] of s.vaults.entries())
-          new Setting(el)
-            .setName(`Vault ${i + 1}`)
-            .setDesc(vaultId)
-            .addButton((b) => b.setButtonText("Sync to this one").onClick(() => void a.chooseVault(vaultId)));
-        return this.account(el, s.email, null, false);
-      case "no-vault": {
-        el.createEl("h4", { text: "No vault yet" });
-        const p = el.createEl("p", { text: "Your account has no vault yet. Finish creating it in " });
-        p.createEl("a", { text: "Nodra Web", href: WEB_URL });
-        p.appendText(", then try again.");
-        new Setting(el).addButton((b) => b.setButtonText("Try again").setCta().onClick(() => a.restart()));
-        return this.account(el, s.email, null, false);
-      }
+        return this.chooseVault(el, s);
       case "not-set-up":
         this.status(el, "is-attention", s.title);
         el.createEl("p", { text: s.explanation });
@@ -289,6 +277,43 @@ export class NodraPanelView extends ItemView {
       }
     }
     if (p.upgrade) new Setting(el).addButton((b) => b.setButtonText(UPGRADE_LABEL).setCta().onClick(() => this.source.actions.upgrade()));
+  }
+
+  /** No Nodra vault chosen yet: a new one, or one of the account's, always asked (controller.ts `chooseVault`). */
+  private chooseVault(el: HTMLElement, s: Extract<PanelState, { kind: "choose-vault" }>): void {
+    const a = this.source.actions;
+    el.createEl("h4", { text: "Where should this vault sync?" });
+    el.createEl("p", { text: "Choose once: this Obsidian vault stays linked to the vault you pick. Pointing it at another later would mix both." });
+    const create = new Setting(el)
+      .setName("A new vault")
+      .setDesc(s.createBlocked === null ? "Starts empty and gets this vault's notes. Your other vaults are not touched." : `Not available: ${s.createBlocked}.`)
+      .addButton((b) =>
+        b
+          .setButtonText(s.busy ? "Creating…" : "Create and sync")
+          .setCta()
+          .setDisabled(s.busy || s.createBlocked !== null)
+          .onClick(() => {
+            if (!s.busy && s.createBlocked === null) a.createAndChooseVault();
+          }),
+      );
+    if (s.createBlocked !== null) create.addButton((b) => b.setButtonText(UPGRADE_LABEL).onClick(() => a.upgrade()));
+    if (s.vaults.length > 0) {
+      new Setting(el).setName("Or an existing vault").setHeading();
+      el.createEl("p", { text: "Its notes and this vault's notes are merged in both places.", cls: "nodra-panel-muted" });
+      for (const v of s.vaults)
+        new Setting(el)
+          .setName(v.label)
+          .setDesc(v.vaultId)
+          .addButton((b) =>
+            b
+              .setButtonText("Sync to this one")
+              .setDisabled(s.busy)
+              .onClick(() => {
+                if (!s.busy) void a.chooseVault(v.vaultId);
+              }),
+          );
+    }
+    this.account(el, s.email, null, false);
   }
 
   private account(el: HTMLElement, email: string, protection: Protection | null, connected: boolean): void {

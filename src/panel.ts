@@ -1,4 +1,4 @@
-import type { SyncStatus } from "./controller.js";
+import type { SyncStatus, VaultOption } from "./controller.js";
 import type { SyncSignal } from "./other-sync.js";
 import { type FreeLimits, type PlanView, NOT_SYNCED_LABEL, planView } from "./plan-text.js";
 
@@ -59,10 +59,13 @@ export type PluginPhase =
   | { readonly kind: "not-set-up" }
   /** §20.2: this installation holds another account's connection (NOTES question 413); its email when recorded. */
   | { readonly kind: "other-account"; readonly otherEmail: string | null }
-  | { readonly kind: "no-vault" }
   /** §20.2: another sync tool's signals the user has not confirmed (NOTES question 416); sync does not start. */
   | { readonly kind: "other-sync-tool"; readonly signals: readonly SyncSignal[] }
-  | { readonly kind: "choose-vault"; readonly vaults: readonly string[] }
+  /**
+   * No Nodra vault chosen for this Obsidian vault yet: always asked (controller.ts `chooseVault`).
+   * `createBlocked`: why no vault can be created (the plan's limit), or null.
+   */
+  | { readonly kind: "choose-vault"; readonly vaults: readonly VaultOption[]; readonly createBlocked: string | null }
   | { readonly kind: "syncing"; readonly status: SyncStatus };
 
 export interface PanelFacts {
@@ -72,7 +75,7 @@ export interface PanelFacts {
   /** §3.6, from the verified root chain; null until known. */
   readonly protection: Protection | null;
   /** A panel action in flight. */
-  readonly busy: "browser" | "connect" | "disconnect" | "reset" | null;
+  readonly busy: "browser" | "connect" | "create" | "disconnect" | "reset" | null;
   /** Why the last panel action failed, in plain language; null when it did not. */
   readonly problem: string | null;
   /** `navigator.onLine`. */
@@ -97,8 +100,7 @@ export type PanelState =
   /** `waiting`: the browser sign-in is open (ADR-024), with Cancel. */
   | { readonly kind: "signed-out"; readonly waiting: boolean; readonly problem: string | null }
   | { readonly kind: "connect"; readonly email: string; readonly protection: Protection | null; readonly busy: boolean; readonly problem: string | null; readonly again: boolean }
-  | { readonly kind: "choose-vault"; readonly email: string; readonly vaults: readonly string[] }
-  | { readonly kind: "no-vault"; readonly email: string }
+  | { readonly kind: "choose-vault"; readonly email: string; readonly vaults: readonly VaultOption[]; readonly createBlocked: string | null; readonly busy: boolean }
   | { readonly kind: "not-set-up"; readonly email: string; readonly title: string; readonly explanation: string }
   | { readonly kind: "other-account"; readonly email: string; readonly title: string; readonly explanation: string; readonly busy: boolean; readonly problem: string | null }
   | {
@@ -194,10 +196,8 @@ export function panelState(f: PanelFacts): PanelState {
       return { kind: "not-set-up", email, ...ACCOUNT_NOT_SET_UP };
     case "other-account":
       return { kind: "other-account", email, ...otherAccountText(p.otherEmail, email), busy: f.busy === "disconnect", problem: f.problem };
-    case "no-vault":
-      return { kind: "no-vault", email };
     case "choose-vault":
-      return { kind: "choose-vault", email, vaults: p.vaults };
+      return { kind: "choose-vault", email, vaults: p.vaults, createBlocked: p.createBlocked, busy: f.busy === "create" };
     case "other-sync-tool":
       return {
         kind: "other-sync-tool",

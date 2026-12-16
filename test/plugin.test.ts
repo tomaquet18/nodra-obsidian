@@ -145,7 +145,7 @@ const type = (name: string, value: string) => {
 
 describe("the Nodra button and panel", () => {
   it("a ribbon button named Nodra opens the panel in the right sidebar, once", async () => {
-    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "NONE" } });
+    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "ASK", vaults: [] } });
     const { fake } = await load(auth(true));
     const ribbon = fake.ribbon.find((r) => r.title === "Nodra");
     expect(ribbon?.icon).toBe("cloud");
@@ -177,7 +177,7 @@ describe("the Nodra button and panel", () => {
   });
 
   it("the first run while already signed in does not open it", async () => {
-    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "NONE" } });
+    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "ASK", vaults: [] } });
     await load(auth(true));
     await new Promise((r) => setTimeout(r, 50));
     expect(panels()).toHaveLength(0);
@@ -212,7 +212,7 @@ describe("everything from the panel: sign in → connect → sync", () => {
     await until(() => panelEl().textContent!.includes("You did not allow Nodra for Obsidian"), "the refusal inline");
     expect(a.adoptSession).not.toHaveBeenCalled();
 
-    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "SYNC", vaultId: "v1", remember: true } });
+    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "SYNC", vaultId: "v1" } });
     button(SIGN_IN).click();
     await until(() => opens().length === 2, "the browser opened again");
     await handler(plugin)(opened().params);
@@ -220,7 +220,7 @@ describe("everything from the panel: sign in → connect → sync", () => {
     expect(a.adoptSession).toHaveBeenCalledTimes(1);
     expect(panelEl().textContent).toContain(`${EMAIL} · Managed`);
 
-    m.trustedPlugin.mockResolvedValue({ replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1", remember: true } });
+    m.trustedPlugin.mockResolvedValue({ replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1" } });
     button("Connect this vault").click();
     await until(() => m.startSync.mock.calls.length === 1, "sync started");
     expect(m.enrollPlugin).toHaveBeenCalledTimes(1);
@@ -251,7 +251,7 @@ describe("everything from the panel: sign in → connect → sync", () => {
 
   it("Private: the two secrets typed into the panel reach enrollment, for that call only", async () => {
     m.pluginProtection.mockResolvedValue({ mode: "PRIVATE" });
-    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "SYNC", vaultId: "v1", remember: false } });
+    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "SYNC", vaultId: "v1" } });
     controller();
     await load(auth(true));
     await until(() => panels().length === 0 && m.pluginProtection.mock.calls.length > 0, "the account checked");
@@ -267,7 +267,7 @@ describe("everything from the panel: sign in → connect → sync", () => {
   });
 
   it("revoked while syncing: the panel offers Connect again, which enrolls again", async () => {
-    m.trustedPlugin.mockResolvedValue({ replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1", remember: false } });
+    m.trustedPlugin.mockResolvedValue({ replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1" } });
     const { emit } = controller();
     await load(auth(true));
     await until(() => m.startSync.mock.calls.length === 1, "syncing");
@@ -280,7 +280,7 @@ describe("everything from the panel: sign in → connect → sync", () => {
   });
 
   it("signed out on the server: Sign in again drops the session and shows the form", async () => {
-    m.trustedPlugin.mockResolvedValue({ replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1", remember: false } });
+    m.trustedPlugin.mockResolvedValue({ replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1" } });
     const { emit } = controller();
     const a = auth(true);
     await load(a);
@@ -291,6 +291,72 @@ describe("everything from the panel: sign in → connect → sync", () => {
     button("Sign in again").click();
     await until(() => hasButton(SIGN_IN), "the sign-in button");
     expect(a.signOut).toHaveBeenCalled();
+  });
+});
+
+describe("no Nodra vault chosen for this Obsidian vault", () => {
+  const REPLICA = { auth: {}, vaultCrypto: {}, planLimits: {} };
+  const modalButton = (text: string) => [...Modal.opened.at(-1)!.contentEl.querySelectorAll("button")].find((b) => b.textContent === text)!;
+
+  it("a single vault in the account is not taken silently: the panel asks, and nothing syncs until the user picks", async () => {
+    m.trustedPlugin.mockResolvedValue({ replica: REPLICA, vault: { kind: "ASK", vaults: [{ vaultId: "v1", label: "Vault 1" }] } });
+    m.pluginVaultLimit.mockResolvedValue(null);
+    controller();
+    await load(auth(true));
+    await until(() => panels().length === 1 && hasButton("Create and sync"), "the choice");
+    expect(m.startSync).not.toHaveBeenCalled();
+    expect(plugins.at(-1)!.settings.vaultId).toBe("");
+
+    m.trustedPlugin.mockResolvedValue({ replica: REPLICA, vault: { kind: "SYNC", vaultId: "v1" } });
+    button("Sync to this one").click();
+    await until(() => m.startSync.mock.calls.length === 1, "sync started");
+    expect(plugins.at(-1)!.settings.vaultId).toBe("v1");
+  });
+
+  it("Create and sync: a new vault, chosen for this Obsidian vault, then sync starts on it", async () => {
+    m.trustedPlugin.mockResolvedValue({ replica: REPLICA, vault: { kind: "ASK", vaults: [{ vaultId: "v1", label: "Vault 1" }] } });
+    m.pluginVaultLimit.mockResolvedValue(null);
+    m.pluginDevices.mockResolvedValue([{ status: "ACTIVE" }, { status: "ACTIVE" }]);
+    m.createVaultFromPlugin.mockResolvedValue("v-new");
+    controller();
+    await load(auth(true));
+    await until(() => hasButton("Create and sync"), "the choice");
+    const modals = Modal.opened.length;
+    button("Create and sync").click();
+    await until(() => Modal.opened.length === modals + 1, "the create dialog");
+    expect(Modal.opened.at(-1)!.contentEl.textContent).toContain("Readable by the 2 active devices of your account. This Obsidian vault syncs to it.");
+    m.trustedPlugin.mockResolvedValue({ replica: REPLICA, vault: { kind: "SYNC", vaultId: "v-new" } });
+    modalButton("Create and sync").click();
+    await until(() => m.startSync.mock.calls.length === 1, "sync started");
+    expect(m.createVaultFromPlugin).toHaveBeenCalledTimes(1);
+    expect(plugins.at(-1)!.settings.vaultId).toBe("v-new");
+    expect(m.startSync.mock.calls[0]![0]).toMatchObject({ settings: { vaultId: "v-new" } });
+  });
+
+  it("a failed create keeps the choice on screen and chooses nothing", async () => {
+    m.trustedPlugin.mockResolvedValue({ replica: REPLICA, vault: { kind: "ASK", vaults: [] } });
+    m.pluginVaultLimit.mockResolvedValue(null);
+    m.pluginDevices.mockResolvedValue([{ status: "ACTIVE" }]);
+    m.createVaultFromPlugin.mockRejectedValue(new Error("PLAN_LIMIT_EXCEEDED"));
+    await load(auth(true));
+    await until(() => hasButton("Create and sync"), "the choice");
+    const modals = Modal.opened.length;
+    button("Create and sync").click();
+    await until(() => Modal.opened.length === modals + 1, "the create dialog");
+    modalButton("Create and sync").click();
+    await until(() => Notice.shown.some((n) => n.includes("the vault was not created")), "the failure");
+    await until(() => hasButton("Create and sync") && !button("Create and sync").disabled, "the choice again");
+    expect(plugins.at(-1)!.settings.vaultId).toBe("");
+    expect(m.startSync).not.toHaveBeenCalled();
+  });
+
+  it("at the plan's limit, the new vault is shown as not available", async () => {
+    m.trustedPlugin.mockResolvedValue({ replica: REPLICA, vault: { kind: "ASK", vaults: [{ vaultId: "v1", label: "Vault 1" }] } });
+    m.pluginVaultLimit.mockResolvedValue("the plan allows 1 vault and the account has 1 (a vault scheduled for deletion still counts)");
+    await load(auth(true));
+    await until(() => panels().length === 1 && panelEl().textContent!.includes("Where should this vault sync?"), "the choice");
+    expect(button("Create and sync").disabled).toBe(true);
+    expect(panelEl().textContent).toContain("Not available: the plan allows 1 vault");
   });
 });
 
@@ -309,7 +375,7 @@ describe("ADR-024 Sign in with your browser from the panel", () => {
     expect(Object.fromEntries(url.searchParams)).toMatchObject({ client_id: "3b7e2a40-5c1d-4e8f-9a6b-2d4c6e8f0a12", redirect_uri: "obsidian://nodra-auth" });
     await until(() => hasButton("Cancel") && panelEl().textContent!.includes("Waiting for your browser"), "the waiting screen");
 
-    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "SYNC", vaultId: "v1", remember: true } });
+    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "SYNC", vaultId: "v1" } });
     await handler(plugin)(params);
     await until(() => hasButton("Connect this vault"), "the connect screen");
     expect(fetched).toHaveBeenCalledTimes(1);
@@ -351,7 +417,7 @@ describe("signed in to an account not set up on the web yet", () => {
   const noRoot = () => new TrustError("NO_ACCOUNT_ROOT", "this account has no root yet (§35.2)");
 
   it("the panel says to finish it in Nodra Web, with no error text; Check again after the setup connects as usual", async () => {
-    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "NONE" } });
+    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "ASK", vaults: [] } });
     m.pluginProtection.mockRejectedValue(noRoot());
     const opened = vi.spyOn(window, "open").mockImplementation(() => null);
     const { fake } = await load(auth(true));
@@ -375,13 +441,13 @@ describe("signed in to an account not set up on the web yet", () => {
 
     // Set up on the web meanwhile: Check again reaches the usual connect screen, and connecting syncs.
     m.pluginProtection.mockResolvedValue({ mode: "MANAGED" });
-    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "SYNC", vaultId: "v1", remember: true } });
+    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "SYNC", vaultId: "v1" } });
     button("Check again").click();
     await until(() => hasButton("Connect this vault"), "the connect screen");
     expect(panelEl().textContent).toContain(`${EMAIL} · Managed`);
     expect(panelEl().textContent).not.toContain(NOT_SET_UP);
     controller();
-    m.trustedPlugin.mockResolvedValue({ replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1", remember: true } });
+    m.trustedPlugin.mockResolvedValue({ replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1" } });
     button("Connect this vault").click();
     await until(() => m.startSync.mock.calls.length === 1, "sync started");
     expect(m.enrollPlugin).toHaveBeenCalledTimes(1);
@@ -389,7 +455,7 @@ describe("signed in to an account not set up on the web yet", () => {
   });
 
   it("the Enroll command says the same in a notice, and enrolls nothing", async () => {
-    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "NONE" } });
+    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "ASK", vaults: [] } });
     m.pluginProtection.mockRejectedValue(noRoot());
     const { fake } = await load(auth(true));
     await until(() => m.pluginProtection.mock.calls.length > 0, "the account checked");
@@ -403,7 +469,7 @@ describe("signed in to an account not set up on the web yet", () => {
   });
 
   it("a real CHAIN_INVALID (a server rolling back a pinned account) is still shown as it is", async () => {
-    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "NONE" } });
+    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "ASK", vaults: [] } });
     m.pluginProtection.mockRejectedValue(new TrustError("CHAIN_INVALID", "root: EMPTY_CHAIN"));
     await load(auth(true));
     button_open();
@@ -444,7 +510,7 @@ describe("this vault connected to another account (NOTES question 413)", () => {
 
     button("Disconnect this vault").click();
     await until(() => Modal.opened.length === modals + 2, "the confirmation again");
-    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "SYNC", vaultId: "v-new", remember: true } });
+    m.trustedPlugin.mockResolvedValue({ replica: null, vault: { kind: "SYNC", vaultId: "v-new" } });
     [...Modal.opened.at(-1)!.contentEl.querySelectorAll("button")].find((b) => b.textContent === "Disconnect")!.click();
     await until(() => hasButton("Connect this vault"), "the connect screen");
     expect(m.disconnectPlugin).toHaveBeenCalledTimes(1);
@@ -477,7 +543,7 @@ describe("this vault connected to another account (NOTES question 413)", () => {
 
 describe("another sync tool on this vault folder (§20.2, NOTES question 416)", () => {
   const CONFIRMED = "nodra-other-sync-confirmed";
-  const SYNCING = { replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1", remember: false } };
+  const SYNCING = { replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1" } };
   const adapter = () => app.vault.adapter;
   const listed = () => [...panelEl().querySelectorAll("li")].map((li) => li.textContent);
   const held = async (what: string) => {
@@ -610,7 +676,7 @@ function button_open() {
 }
 
 describe("Reset local sync data (bug 2026-12-08: a same-account vault had no way to rebuild its local sync data)", () => {
-  const SYNCING = { replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1", remember: true } };
+  const SYNCING = { replica: { auth: {}, vaultCrypto: {}, planLimits: {} }, vault: { kind: "SYNC", vaultId: "v1" } };
 
   it("asks first, Cancel removes nothing; confirming stops sync, deletes only this vault's local data and syncs again", async () => {
     m.trustedPlugin.mockResolvedValue(SYNCING);

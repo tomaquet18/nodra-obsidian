@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PanelFacts, PluginPhase } from "../src/panel.js";
 import { type PanelActions, type PanelSource, NodraPanelView, VIEW_TYPE_NODRA } from "../src/panel-view.js";
+import { UPGRADE_LABEL } from "../src/plan-text.js";
 import { App, WorkspaceLeaf } from "./support/obsidian-api.js";
 
 // The panel view renders panel.ts's state and wires each control to one action; nothing else. Each test
@@ -17,6 +18,7 @@ function actions(): PanelActions & { [K in keyof PanelActions]: ReturnType<typeo
     connect: vi.fn(async () => {}),
     chooseVault: vi.fn(async () => {}),
     createVault: vi.fn(),
+    createAndChooseVault: vi.fn(),
     syncNow: vi.fn(),
     pause: vi.fn(),
     resume: vi.fn(),
@@ -168,10 +170,39 @@ describe("connect this vault", () => {
     expect(p.a.connect).toHaveBeenCalledWith(undefined);
   });
 
-  it("several Nodra vaults: the one clicked is chosen", async () => {
-    const p = await open({ ...signedIn, phase: phase({ kind: "choose-vault", vaults: ["v1", "v2"] }) });
+  it("no Nodra vault chosen: the one clicked is chosen, by the name Nodra Web gives it", async () => {
+    const p = await open({ ...signedIn, phase: phase({ kind: "choose-vault", vaults: [{ vaultId: "v1", label: "Vault 1" }, { vaultId: "v2", label: "Vault 2" }], createBlocked: null }) });
+    expect(p.text()).toContain("Where should this vault sync?");
+    expect(p.text()).toContain("Vault 2");
     p.buttons().filter((b) => b.textContent === "Sync to this one")[1]!.click();
     expect(p.a.chooseVault).toHaveBeenCalledWith("v2");
+    expect(p.a.createAndChooseVault).not.toHaveBeenCalled();
+  });
+
+  it("no Nodra vault chosen, even with a single one: a new vault is offered first", async () => {
+    const p = await open({ ...signedIn, phase: phase({ kind: "choose-vault", vaults: [{ vaultId: "v1", label: "Vault 1" }], createBlocked: null }) });
+    expect(p.buttons().filter((b) => b.textContent === "Sync to this one")).toHaveLength(1);
+    p.button("Create and sync").click();
+    expect(p.a.createAndChooseVault).toHaveBeenCalledTimes(1);
+    expect(p.a.chooseVault).not.toHaveBeenCalled();
+  });
+
+  it("no vault in the account: only the new vault", async () => {
+    const p = await open({ ...signedIn, phase: phase({ kind: "choose-vault", vaults: [], createBlocked: null }) });
+    expect(p.buttons().filter((b) => b.textContent === "Sync to this one")).toHaveLength(0);
+    expect(p.text()).not.toContain("Or an existing vault");
+    p.button("Create and sync").click();
+    expect(p.a.createAndChooseVault).toHaveBeenCalledTimes(1);
+  });
+
+  it("the plan's limit: the new vault is disabled, says why and offers the upgrade", async () => {
+    const p = await open({ ...signedIn, phase: phase({ kind: "choose-vault", vaults: [{ vaultId: "v1", label: "Vault 1" }], createBlocked: "the plan allows 1 vault and the account has 1" }) });
+    expect(p.button("Create and sync").disabled).toBe(true);
+    expect(p.text()).toContain("Not available: the plan allows 1 vault and the account has 1.");
+    p.button("Create and sync").click();
+    expect(p.a.createAndChooseVault).not.toHaveBeenCalled();
+    p.button(UPGRADE_LABEL).click();
+    expect(p.a.upgrade).toHaveBeenCalled();
   });
 
   it("the account section is there before connecting: Sign out", async () => {

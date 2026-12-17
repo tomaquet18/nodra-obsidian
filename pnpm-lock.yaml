@@ -178,6 +178,9 @@ importers:
       '@supabase/auth-js':
         specifier: ^2.117.2
         version: 2.117.2
+      '@supabase/realtime-js':
+        specifier: ^2.120.1
+        version: 2.120.1
       dexie:
         specifier: ^4.4.6
         version: 4.4.6
@@ -596,6 +599,13 @@ packages:
 
   '@supabase/auth-js@2.117.2':
     resolution: {integrity: sha512-Z3WnGwrphYZubrLbxp5Iv0tLA9A5GhvKzJ/ZXglxqwd2QEH2R4dXRltjVJ8sIn4xEW2BSFIGT0yALVJIgZeDYw==}
+    engines: {node: '>=22.0.0'}
+
+  '@supabase/phoenix@0.4.5':
+    resolution: {integrity: sha512-aAn9H9ovVyeApKy11OWOrrOGq8DV68yWeH4ud2lN9fzn4aO8Zb5GLL9m1pUg9nLqIcT+ZDfAcsZe0E/nqdv2lw==}
+
+  '@supabase/realtime-js@2.120.1':
+    resolution: {integrity: sha512-88ffnjW7wk6Slv/d6YlRQyhXT9RWvUF39DOz/fbrkc7MVe6ZYnqXlYlaA3KMpPeLoAj7suRkqDL8Oth4EZ+f0w==}
     engines: {node: '>=22.0.0'}
 
   '@types/chai@5.2.3':
@@ -2426,6 +2436,13 @@ snapshots:
 
   '@supabase/auth-js@2.117.2':
     dependencies:
+      tslib: 2.8.1
+
+  '@supabase/phoenix@0.4.5': {}
+
+  '@supabase/realtime-js@2.120.1':
+    dependencies:
+      '@supabase/phoenix': 0.4.5
       tslib: 2.8.1
 
   '@types/chai@5.2.3':

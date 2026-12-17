@@ -26,6 +26,7 @@
     "@nodra/protocol": "workspace:*",
     "@nodra/sync-core": "workspace:*",
     "@supabase/auth-js": "^2.117.2",
+    "@supabase/realtime-js": "^2.120.1",
     "dexie": "^4.4.6",
     "jose": "^6.2.12",
     "p-queue": "^9.3.3",

@@ -56,9 +56,11 @@ export interface Timing extends ClientTiming {
   readonly maxDirtyMs: number;
 }
 
-export const DEFAULT_TIMING: Timing = { ...CLIENT_TIMING, quietMs: 3_000, maxDirtyMs: 30_000 };
+// §14: 1.5 s of quiet, so a change reaches the other devices within a few seconds of the last keystroke
+// (with realtime nudges, §13.5, the other side reads it at once).
+export const DEFAULT_TIMING: Timing = { ...CLIENT_TIMING, quietMs: 1_500, maxDirtyMs: 30_000 };
 
-export interface SyncDeps extends Pick<SyncClientDeps, "auth" | "vaultCrypto" | "planLimits" | "onSecurityAlert" | "protectionMode"> {
+export interface SyncDeps extends Pick<SyncClientDeps, "auth" | "vaultCrypto" | "planLimits" | "onSecurityAlert" | "protectionMode" | "nudges"> {
   readonly fs: FileSystem;
   readonly locks: LockManagerPort;
   readonly channel: (name: string) => ChannelPort & { close?(): void };

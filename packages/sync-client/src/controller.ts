@@ -10,6 +10,7 @@ import { CONDITION_CODES, failureOf, isStop, needsReenrollment } from "./retry.j
 import type { ContentArrival } from "@nodra/sync-core";
 import { type FileRoom, type FreeLimits, type NotSyncedFile, type SyncUsage, heldCreations, notSyncedFiles } from "./plan-limit.js";
 import { type Client, OtherSyncToolError, type ShownArrival, activeHold, newMemory, releaseHolds, retryAt } from "./runner.js";
+import type { VaultNudges } from "./realtime.js";
 import { type SecurityAlert, type SecurityMonitor, httpSecurityEvents, securityMonitor } from "./security-events.js";
 import { type VaultStore, adoptReplica, initVault, loadVault, openVaultStore } from "./store.js";
 
@@ -157,6 +158,12 @@ export interface SyncClientDeps {
   readonly log?: Client["log"];
   /** Each end of this context's leadership (FENCED: another context took over; this one follows again). */
   readonly onLeadershipEnd?: (end: LeadershipEnd) => void;
+  /**
+   * §13.5 "Realtime es una optimización": while this context leads, each nudge that the vault's log grew
+   * (realtime.ts) wakes the idle leader, which reads the events as after a poll. The poll stays.
+   * Absent: polling only.
+   */
+  readonly nudges?: VaultNudges;
   /**
    * Web only (§20.2 "Latido y toma forzosa"): the leader posts a heartbeat every `heartbeatMs` while
    * `active()` (visible), and starts no new work while hidden. Enables `takeOver`. Never in the plugin.
@@ -452,6 +459,7 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
     const channel = d.channel(channelName(installNs, vaultId));
     const steal = stealNext;
     stealNext = false;
+    const listening: { stop: (() => void) | null } = { stop: null }; // §13.5 nudges, while leading
     reencryptDue = reencrypt !== undefined; // each leadership lists again (§35.13 "Crash y reanudación")
     reencryptAfterSleep = false;
     const leadership = lead({
@@ -496,6 +504,7 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
         },
         };
         publishPlan();
+        listening.stop ??= d.nudges?.(vaultId, wakeUp) ?? null; // only the leader listens (§13.5)
         return active;
       },
       idle: async (wake) => {
@@ -551,6 +560,8 @@ export function startSyncClient(d: SyncClientDeps): SyncClient {
         }, web.heartbeatMs)
       : null;
     const end = await leadership.ended;
+    listening.stop?.();
+    listening.stop = null;
     if (beat !== null) clearInterval(beat);
     d.onLeadershipEnd?.(end);
     if (current === leadership) current = null;

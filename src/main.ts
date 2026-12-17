@@ -1,6 +1,6 @@
 // First: zod is jitless before any schema exists (zod-jitless.ts).
 import "./zod-jitless.js";
-import { type AccountSecrets, accountNotSetUp } from "@nodra/sync-client";
+import { type AccountSecrets, accountNotSetUp, supabaseNudges } from "@nodra/sync-client";
 import { type App, type EventRef, FileSystemAdapter, Modal, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, type TAbstractFile, requestUrl } from "obsidian";
 import { v7 as uuidv7 } from "uuid";
 import { type SecretStore, pluginAuthStorage } from "./auth-storage.js";
@@ -430,6 +430,8 @@ export default class NodraPlugin extends Plugin {
       fetch: sync.fetch,
       settings: sync.settings,
       installationId,
+      // §13.5: a change on another device wakes sync at once; the poll stays as the fallback.
+      nudges: supabaseNudges({ supabaseUrl: NODRA_SUPABASE_URL, anonKey: NODRA_SUPABASE_ANON_KEY, accessToken: sync.settings.accessToken }),
       onStatus: (status) => {
         this.setPhase({ kind: "syncing", status });
         this.planNotices(status);

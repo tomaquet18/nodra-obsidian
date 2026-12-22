@@ -17,9 +17,9 @@
 // "always the epoch of the *content* blob, never the manifest's" rule of §31.4 is expressed as the
 // argument the caller has to choose.
 import { hmacSha256, seal, unseal } from "@nodra/crypto";
-import { contentBlobAad, manifestBlobAad } from "./contexts.js";
+import { contentBlobAad, manifestBlobAad, vaultNameAad } from "./contexts.js";
 import type { ManifestBinding } from "./contexts.js";
-import { deriveContentKey, deriveDedupKey, deriveManifestKey } from "./epoch.js";
+import { deriveContentKey, deriveDedupKey, deriveManifestKey, deriveVaultNameKey } from "./epoch.js";
 import type { EpochKey } from "./epoch.js";
 
 export type { ManifestBinding } from "./contexts.js";
@@ -67,4 +67,18 @@ export async function openManifestBlob(
  */
 export async function contentFingerprint(epoch: EpochKey, plaintext: Uint8Array): Promise<Uint8Array> {
   return hmacSha256(await deriveDedupKey(epoch), plaintext);
+}
+
+/**
+ * A vault's name, sealed under its Epoch Key: `nonce (12) ‖ AES-GCM ciphertext‖tag` of the UTF-8 text,
+ * with the AAD naming the vault and the epoch. The caller checks the name (`vaultNameProblem`) first.
+ */
+export async function sealVaultName(epoch: EpochKey, name: string): Promise<Uint8Array> {
+  return seal(await deriveVaultNameKey(epoch), vaultNameAad(epoch.vaultId, epoch.epochId), new TextEncoder().encode(name));
+}
+
+/** The inverse of {@link sealVaultName}; throws when the blob does not authenticate or is not UTF-8. */
+export async function openVaultName(epoch: EpochKey, blob: Uint8Array): Promise<string> {
+  const plaintext = await unseal(await deriveVaultNameKey(epoch), vaultNameAad(epoch.vaultId, epoch.epochId), blob);
+  return new TextDecoder("utf-8", { fatal: true }).decode(plaintext);
 }

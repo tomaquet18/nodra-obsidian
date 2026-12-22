@@ -19,6 +19,7 @@ export * from "./content.js";
 export * from "./manifest.js";
 export * from "./vault-crypto.js";
 export * from "./directory.js";
+export * from "./vault-names.js";
 export * from "./trust.js";
 export * from "./security-events.js";
 export * from "./billing.js";

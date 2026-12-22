@@ -105,12 +105,12 @@ const ELLIPSIS = "…";
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 /** Text a label can carry: well-formed, NFC (NCE refuses anything else, §23.2), one line, trimmed. */
-function clean(text: string): string {
+export function cleanLabelText(text: string): string {
   return text.replace(LONE_SURROGATE, "�").normalize("NFC").replace(/\p{Cc}+/gu, " ").replace(/\s+/g, " ").trim();
 }
 
 /** `text` cut to `max` code points, with an ellipsis when it was longer. */
-function cut(text: string, max: number): string {
+export function cutLabelText(text: string, max: number): string {
   const points = [...text];
   if (points.length <= max) return text;
   return `${points.slice(0, Math.max(0, max - 1)).join("").trimEnd()}${ELLIPSIS}`.normalize("NFC");
@@ -118,7 +118,7 @@ function cut(text: string, max: number): string {
 
 /** Any text as a label: cleaned and within {@link DEVICE_LABEL_MAX}; "Device" when nothing is left. */
 export function fitDeviceLabel(text: string): string {
-  return cut(clean(text), DEVICE_LABEL_MAX) || "Device";
+  return cutLabelText(cleanLabelText(text), DEVICE_LABEL_MAX) || "Device";
 }
 
 /** §35.2 / §35.4: a trusted browser's label. "Chrome on Windows"; "Web browser" when nothing is known. */
@@ -131,8 +131,8 @@ export function browserDeviceLabel(nav: NavigatorLike | undefined): string {
 /** §35.4 for the plugin: "Obsidian on macOS · <vault name>", the name cut first when it is long. */
 export function pluginDeviceLabel(os: OsFamily | null, vaultName: string): string {
   const prefix = os === null ? "Obsidian" : `Obsidian on ${os}`;
-  const name = clean(vaultName);
+  const name = cleanLabelText(vaultName);
   if (name === "") return prefix;
   const separator = " · ";
-  return `${prefix}${separator}${cut(name, DEVICE_LABEL_MAX - [...prefix].length - [...separator].length)}`;
+  return `${prefix}${separator}${cutLabelText(name, DEVICE_LABEL_MAX - [...prefix].length - [...separator].length)}`;
 }

@@ -32,6 +32,7 @@ import {
   deleteVaultStore,
   startSyncClient,
   trustedIdentity,
+  vaultNames,
   trustedReplica,
   vaultLimitProblem,
   vetoRecoveryWithKit,
@@ -167,9 +168,9 @@ export interface VaultOption {
   readonly label: string;
 }
 
-export function chooseVault(chosen: string, vaults: AccountState["vaults"]): VaultChoice {
+export function chooseVault(chosen: string, vaults: AccountState["vaults"], names: ReadonlyMap<string, string> = new Map()): VaultChoice {
   if (chosen !== "") return { kind: "SYNC", vaultId: chosen };
-  return { kind: "ASK", vaults: vaults.flatMap((v, i) => (v.state === "ACTIVE" ? [{ vaultId: v.vaultId, label: `Vault ${i + 1}` }] : [])) };
+  return { kind: "ASK", vaults: vaults.flatMap((v, i) => (v.state === "ACTIVE" ? [{ vaultId: v.vaultId, label: names.get(v.vaultId) ?? `Vault ${i + 1}` }] : [])) };
 }
 
 /**
@@ -184,7 +185,10 @@ export async function trustedPlugin(c: Connection): Promise<{ readonly session: 
   const installNs = pluginInstallNs(c.installationId);
   const identity = await trustedIdentity({ ...session, installNs, ...idbOf(c) });
   await settleSecurityBundle({ ...session, ...idbOf(c), installNs }).catch(() => null);
-  const vault = chooseVault(c.settings.vaultId, c.settings.vaultId !== "" ? [] : (await accountState(session)).vaults);
+  const vaults = c.settings.vaultId !== "" ? [] : (await accountState(session)).vaults;
+  // ADR-027: the names this device can open; any failure leaves "Vault N", never blocks the choice.
+  const names = identity === null || vaults.length === 0 ? new Map<string, string>() : await vaultNames(session, identity, vaults).catch(() => new Map<string, string>());
+  const vault = chooseVault(c.settings.vaultId, vaults, names);
   return { session, replica: identity === null ? null : trustedReplica(session, identity), vault };
 }
 
@@ -212,7 +216,7 @@ export const revokeFromPlugin = (c: Connection & { readonly secrets?: AccountSec
 export const pluginVaultLimit = (c: Connection): Promise<string | null> => vaultLimitProblem(accountOf(c));
 
 /** §35.10 from this plugin: the new vault's id (other Obsidian vaults can then choose it). */
-export const createVaultFromPlugin = (c: Connection & { readonly secrets?: AccountSecrets | undefined }): Promise<string> => createVaultFromClient({ ...accountOf(c), ...secretsOf(c) });
+export const createVaultFromPlugin = (c: Connection & { readonly secrets?: AccountSecrets | undefined }, name?: string): Promise<string> => createVaultFromClient({ ...accountOf(c), ...secretsOf(c) }, name);
 
 /**
  * §35.4 "alta de plugin" (and §35.8 again) for this installation: a Managed account with the login

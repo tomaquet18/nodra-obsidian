@@ -139,6 +139,14 @@ export function manifestKeyInfo(blobId: Uint8Array): DomainContext {
   return domainContext("nodra/hkdf/manifest", blobId);
 }
 
+/** `info` of the vault name key derivation. No fields: one key per epoch, a fresh nonce per seal. */
+export const VAULT_NAME_KEY_INFO: DomainContext = domainContext("nodra/hkdf/vault-name");
+
+/** AAD of a vault name blob: the vault and the epoch, so a name only opens on the vault it names. */
+export function vaultNameAad(vaultId: Uint8Array, epochId: Uint8Array): DomainContext {
+  return domainContext("nodra/aad/vault-name", vaultId, epochId);
+}
+
 /** `info` of the dedup key derivation (§31.2). No fields. */
 export const DEDUP_KEY_INFO: DomainContext = domainContext("nodra/hkdf/dedup");
 

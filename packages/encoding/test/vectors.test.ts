@@ -47,9 +47,12 @@ describe("context vectors (§23.3)", () => {
     expect(decode(bytes)).toEqual([domain, CONTEXT_VERSION, ...fields.map(fromJson)]);
   });
 
-  it("lists the 23 crypto_version 1 domains, the 2 of crypto_version 2 and ADR-022's, all distinct", () => {
-    expect(NCE_DOMAINS.length).toBe(26);
-    expect(new Set(NCE_DOMAINS).size).toBe(26);
+  it("lists the 23 crypto_version 1 domains, the 2 of crypto_version 2, ADR-022's and ADR-027's, all distinct", () => {
+    expect(NCE_DOMAINS.length).toBe(28);
+    expect(new Set(NCE_DOMAINS).size).toBe(28);
+    // ADR-027: the key and AAD of a vault name blob.
+    expect(NCE_DOMAINS).toContain("nodra/hkdf/vault-name");
+    expect(NCE_DOMAINS).toContain("nodra/aad/vault-name");
     // §23.3 spells the ADR-022 domain so; the signed bytes of every request, veto and cancel depend on it.
     expect(NCE_DOMAINS).toContain("nodra/recovery-request");
     // §23.3 names the two ADR-021 domains exactly so; the Context bytes depend on the spelling.

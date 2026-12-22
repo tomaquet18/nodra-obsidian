@@ -93,7 +93,10 @@ export interface SupabaseAuth {
   signUp(email: string, password: string, captchaToken?: string): Promise<{ readonly confirmationRequired: boolean }>;
   /** Ends this session on the server (its refresh token dies; the Worker refuses it within its ≤ 60 s check, §11.3) and here. */
   signOut(): Promise<void>;
-  /** The current access token, renewed first when it is about to expire; NOT_SIGNED_IN without a session. */
+  /**
+   * The current access token, renewed first when it is about to expire; NOT_SIGNED_IN without a session;
+   * UNREACHABLE when it expired and its renewal did not reach Supabase Auth (the session stays, and a later call renews it).
+   */
   accessToken(): Promise<string>;
   /** Renews the session now; true when there is a new access token. */
   refresh(): Promise<boolean>;
@@ -216,8 +219,13 @@ function primaryAuthOf(claims: Record<string, unknown>): number | null {
  * and its answer as auth-js reads one: the endpoint answers no `user` (an OAuth client's answer), so the
  * user is read with the new access token from `/user`. A refusal is passed on as it came (auth-js ends
  * the session on a refused renewal, keeps it on a network error).
+ *
+ * Once `/oauth/token` answered, the old refresh token is spent: the new pair must reach auth-js even when
+ * `/user` does not answer, or the next renewal sends the spent token (GoTrue forgives that once, then
+ * revokes the session as a reused token). So without `/user` the user is the one the stored session
+ * already holds (`heldUser`), and only with neither is the renewal a failure.
  */
-async function clientRenewal(o: { readonly authUrl: string; readonly clientId: string; readonly fetch: typeof fetch }, init: RequestInit | undefined): Promise<Response> {
+async function clientRenewal(o: { readonly authUrl: string; readonly clientId: string; readonly heldUser: unknown; readonly fetch: typeof fetch }, init: RequestInit | undefined): Promise<Response> {
   const refreshToken = (JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { refresh_token?: unknown }).refresh_token;
   const headers = new Headers(init?.headers);
   headers.set("content-type", "application/x-www-form-urlencoded");
@@ -228,9 +236,11 @@ async function clientRenewal(o: { readonly authUrl: string; readonly clientId: s
   const userHeaders = new Headers(init?.headers);
   userHeaders.delete("content-type");
   userHeaders.set("authorization", `Bearer ${String(tokens.access_token)}`);
-  const user = await o.fetch(`${o.authUrl}/user`, { method: "GET", headers: userHeaders });
-  if (!user.ok) return user;
-  return Response.json({ ...tokens, user: (await user.json()) as unknown });
+  const user = await o.fetch(`${o.authUrl}/user`, { method: "GET", headers: userHeaders }).catch((e: unknown) => e);
+  if (user instanceof Response && user.ok) return Response.json({ ...tokens, user: (await user.json()) as unknown });
+  if (o.heldUser !== null && typeof o.heldUser === "object") return Response.json({ ...tokens, user: o.heldUser });
+  if (user instanceof Response) return user;
+  throw user;
 }
 
 /** auth-js's client behind each SupabaseAuth, and where it keeps its session, for `adoptSession`. */
@@ -269,8 +279,8 @@ export function supabaseAuth(o: {
   readonly storageKey?: string;
 }): SupabaseAuth {
   const authUrl = `${o.supabaseUrl.replace(/\/+$/, "")}/auth/v1`;
-  /** The OAuth client (`client_id` claim) of the stored session, or null: a session of no client. */
-  const heldClientId = async (): Promise<string | null> => {
+  /** The OAuth client (`client_id` claim) of the stored session, or null: a session of no client; and its user. */
+  const heldSession = async (): Promise<{ readonly clientId: string | null; readonly user: unknown }> => {
     let held: unknown = null;
     try {
       held = JSON.parse((await o.storage.getItem(storageKey)) ?? "null");
@@ -279,7 +289,7 @@ export function supabaseAuth(o: {
     }
     const token = (held as { access_token?: unknown } | null)?.access_token;
     const clientId = typeof token === "string" ? claimsOf(token)?.client_id : undefined;
-    return typeof clientId === "string" && clientId !== "" ? clientId : null;
+    return { clientId: typeof clientId === "string" && clientId !== "" ? clientId : null, user: (held as { user?: unknown } | null)?.user ?? null };
   };
   const client = new GoTrueClient({
     url: authUrl,
@@ -295,16 +305,20 @@ export function supabaseAuth(o: {
     ...(o.storageKey === undefined ? {} : { storageKey: o.storageKey }),
     fetch: async (input, init) => {
       if (String(input instanceof Request ? input.url : input) === `${authUrl}/token?grant_type=refresh_token`) {
-        const clientId = await heldClientId();
-        if (clientId !== null) return clientRenewal({ authUrl, clientId, fetch: o.fetch }, init);
+        const held = await heldSession();
+        if (held.clientId !== null) return clientRenewal({ authUrl, clientId: held.clientId, heldUser: held.user, fetch: o.fetch }, init);
       }
       return o.fetch(input, init);
     },
   });
   const accessToken = async () => {
     const { data, error } = await client.getSession();
-    if (error !== null || data.session === null) throw new SessionError("NOT_SIGNED_IN", "there is no login session");
-    return data.session.access_token;
+    if (data.session !== null && error === null) return data.session.access_token;
+    // An expired token whose renewal did not reach GoTrue (offline, waking from sleep, a 5xx): auth-js
+    // keeps the session in storage and renews it on its next try, so the login is still there. Signed
+    // out is only a session that is gone (never held, signed out, or its renewal refused).
+    if (error !== null && isAuthRetryableFetchError(error)) throw new SessionError("UNREACHABLE", "Supabase Auth did not answer the renewal of the login");
+    throw new SessionError("NOT_SIGNED_IN", "there is no login session");
   };
   const storageKey = (client as unknown as { readonly storageKey: string }).storageKey;
   /**

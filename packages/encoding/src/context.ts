@@ -4,8 +4,8 @@ import type { NceValue } from "./nce.js";
 
 /**
  * The domains of §23.3: the 23 of `crypto_version = 1`, then the 2 that `crypto_version = 2` adds
- * (ADR-021), then `nodra/recovery-request` (ADR-022). A new domain or field change needs a new
- * crypto_version; ADR-022's is the one documented exception (§23.3).
+ * (ADR-021), then `nodra/recovery-request` (ADR-022), then the two of vault names (ADR-027). A new domain or field change needs a new
+ * crypto_version; ADR-022 and ADR-027 are the documented exceptions (§23.3).
  */
 export const NCE_DOMAINS = [
   "nodra/root-descriptor",
@@ -37,6 +37,10 @@ export const NCE_DOMAINS = [
   // ADR-022 (§35.15), valid under every crypto_version by the explicit exception of §23.3: the
   // signature of a recovery request, veto or cancellation.
   "nodra/recovery-request",
+  // ADR-027, valid under every crypto_version by the same kind of exception: the key and AAD of a
+  // vault name blob, which no record, chain, envelope or older ciphertext uses.
+  "nodra/hkdf/vault-name",
+  "nodra/aad/vault-name",
 ] as const;
 
 export type NceDomain = (typeof NCE_DOMAINS)[number];

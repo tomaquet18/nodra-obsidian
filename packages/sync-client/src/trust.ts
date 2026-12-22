@@ -59,11 +59,14 @@ import type { BlobOpener } from "./http-backend.js";
 import { uuidToBytes } from "./manifest.js";
 import { type IdbDeps, type InstallationSnapshot, type InstallationStore, installationStore } from "./installation.js";
 import { SECURITY_EVENTS } from "./security-events.js";
+import { openVaultNames, recipientOf, renameVaultWith } from "./vault-names.js";
 import type { BlobCrypto } from "./ports.js";
 import { type VaultStore, closeVaultStore, deleteVaultStore, localVaultIds, openVaultStore, unsyncedChanges } from "./store.js";
 import type { PlanLimits, ReplicaAuth, SyncClientDeps } from "./controller.js";
 
 export type TrustFailureCode =
+  /** ADR-027: the vault name given at creation breaks the name rules; nothing was created. */
+  | "INVALID_VAULT_NAME"
   /** NOTES question 413: `disconnectInstallation` on an installation that is not the plugin's (a browser's notes live in the vault database it would delete). */
   | "DISCONNECT_UNSUPPORTED"
   /** §24: the password or the Account Secret Key is wrong (one answer for both, on purpose). */
@@ -911,7 +914,13 @@ export interface AccountState {
   readonly hasRoot: boolean;
   readonly accountState: P.RootStateResponse["accountState"];
   readonly deleteAt: number | null;
-  readonly vaults: readonly { readonly vaultId: string; readonly state: "ACTIVE" | "DELETING_SCHEDULED"; readonly deleteAt?: number | null }[];
+  readonly vaults: readonly {
+    readonly vaultId: string;
+    readonly state: "ACTIVE" | "DELETING_SCHEDULED";
+    readonly deleteAt?: number | null;
+    /** ADR-027: the sealed name as stored; `vaultNames` opens it. Null: the vault has none. */
+    readonly name?: P.VaultNameView | null;
+  }[];
 }
 
 /** §22 getRootState with the login alone (§11.3): what the next screen is — create, trust, or open. */
@@ -921,7 +930,7 @@ export async function accountState(s: TrustSession, transport: AccountTransport 
     hasRoot: state.profile !== null,
     accountState: state.accountState,
     deleteAt: state.deleteAt,
-    vaults: state.vaults.map((v) => ({ vaultId: v.vaultId, state: v.state, deleteAt: v.deleteAt })),
+    vaults: state.vaults.map((v) => ({ vaultId: v.vaultId, state: v.state, deleteAt: v.deleteAt, name: v.name })),
   };
 }
 
@@ -1122,6 +1131,28 @@ export function trustedVaultCrypto(s: TrustSession, identity: TrustedIdentity, o
   const recipient: RecipientIdentity = { recipientId: uuidToBytes(identity.recipientId), type: identity.type };
   return realVaultCrypto({ transport: accountTransport(s), accountId: s.accountId, vaultId: o.vaultId, recipient, privateKey: identity.privateKey, store: o.store });
 }
+
+/**
+ * ADR-027: the names of these vaults this trusted device can open, by vault id; a vault left out shows
+ * "Vault N". Never throws: a name is decoration, and nothing waits on it.
+ */
+export async function vaultNames(s: TrustSession, identity: TrustedIdentity, vaults: AccountState["vaults"]): Promise<ReadonlyMap<string, string>> {
+  try {
+    const reader = { transport: accountTransport(s), accountId: s.accountId, recipient: recipientOf(identity), privateKey: identity.privateKey };
+    return await openVaultNames(reader, vaults.map((v) => ({ vaultId: v.vaultId, name: v.name ?? null })));
+  } catch {
+    return new Map();
+  }
+}
+
+/** ADR-027: names `vaultId`, sealed under its current write epoch with this device's key. Throws on failure. */
+export async function renameVault(s: TrustSession, identity: TrustedIdentity, vaultId: string, name: string): Promise<void> {
+  const reader = { transport: accountTransport(s), accountId: s.accountId, recipient: recipientOf(identity), privateKey: identity.privateKey };
+  await renameVaultWith(reader, vaultNameSink(s), vaultId, name);
+}
+
+/** Where a vault name is sent: the login session's own headers. */
+export const vaultNameSink = (s: TrustSession) => ({ baseUrl: s.baseUrl, fetch: s.fetch, headers: s.sessionHeaders });
 
 /**
  * §22 getRootState's plan limits with the login alone (§11.3), fresh at each call: §40.1 makes them

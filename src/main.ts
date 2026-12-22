@@ -1,6 +1,6 @@
 // First: zod is jitless before any schema exists (zod-jitless.ts).
 import "./zod-jitless.js";
-import { type AccountSecrets, accountNotSetUp, supabaseNudges } from "@nodra/sync-client";
+import { type AccountSecrets, SessionError, accountNotSetUp, fitVaultName, supabaseNudges, vaultNameProblem } from "@nodra/sync-client";
 import { type App, type EventRef, FileSystemAdapter, Modal, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, type TAbstractFile, requestUrl } from "obsidian";
 import { v7 as uuidv7 } from "uuid";
 import { type SecretStore, pluginAuthStorage } from "./auth-storage.js";
@@ -81,6 +81,8 @@ const accountNotice = (what: string, e: unknown) => new Notice(accountNotSetUp(e
  * only when the setting changed (vault-settings.ts).
  */
 const VAULT_SETTINGS_CHECK_MS = 30_000;
+/** How often an "Offline" start (Nodra or Supabase Auth did not answer) is tried again on its own. */
+const UNREACHABLE_RETRY_MS = 60_000;
 
 type NodeFs = { promises: { rename(from: string, to: string): Promise<void> } };
 
@@ -188,7 +190,10 @@ export default class NodraPlugin extends Plugin {
     this.statusEl = this.addStatusBarItem();
     this.statusEl.addClass("mod-clickable");
     this.registerDomEvent(this.statusEl, "click", () => void this.openPanel());
-    this.registerDomEvent(window, "online", () => this.changed());
+    this.registerDomEvent(window, "online", () => {
+      this.changed();
+      this.retryUnreachable();
+    });
     this.registerDomEvent(window, "offline", () => this.changed());
     this.changed();
     this.addCommand({ id: "open-panel", name: "Open panel", callback: () => void this.openPanel() });
@@ -222,6 +227,7 @@ export default class NodraPlugin extends Plugin {
       const vault = this.app.vault as unknown as { on(name: "config-changed", cb: () => void): EventRef };
       this.registerEvent(vault.on("config-changed", () => void this.publishVaultSettings()));
       this.registerInterval(window.setInterval(() => void this.publishVaultSettings(), VAULT_SETTINGS_CHECK_MS));
+      this.registerInterval(window.setInterval(() => this.retryUnreachable(), UNREACHABLE_RETRY_MS));
       void this.firstRun();
       void this.restart();
       // The new-version notice (update-check.ts): now, then once a day.
@@ -350,14 +356,24 @@ export default class NodraPlugin extends Plugin {
     this.panelActions.upgrade();
   }
 
-  /** This installation's login as a new session (login.ts); null when signed out, or unreadable (shown). */
+  /**
+   * This installation's login as a new session (login.ts); null when signed out, unreadable or offline
+   * (both shown). Offline: its token expired and Supabase Auth did not answer the renewal (asleep, no
+   * network yet), so the login is still there and the start is tried again (`retryUnreachable`).
+   */
   async currentLogin(): Promise<PluginLogin | null> {
     try {
       return (await this.auth?.current()) ?? null;
     } catch (e) {
-      this.setPhase({ kind: "login-unreadable", detail: signInProblem(e) });
+      if (e instanceof SessionError && e.code === "UNREACHABLE") this.setPhase({ kind: "unreachable", detail: signInProblem(e) });
+      else this.setPhase({ kind: "login-unreadable", detail: signInProblem(e) });
       return null;
     }
+  }
+
+  /** An "Offline" start begins again once the device is online (the `online` event, and every minute). */
+  private retryUnreachable(): void {
+    if (this.phase.kind === "unreachable" && this.busy === null && navigator.onLine) void this.restart();
   }
 
   /** (Re)starts sync over a new session of the current login. */
@@ -371,7 +387,7 @@ export default class NodraPlugin extends Plugin {
     if (login === null) {
       this.email = null;
       this.protection = null;
-      if (this.phase.kind !== "login-unreadable") this.setPhase({ kind: "signed-out" });
+      if (this.phase.kind !== "login-unreadable" && this.phase.kind !== "unreachable") this.setPhase({ kind: "signed-out" });
       return;
     }
     this.email = login.email;
@@ -683,7 +699,7 @@ export default class NodraPlugin extends Plugin {
    * A security operation's dialog. §3.6: the verified root chain says whether the account is Managed,
    * which unlocks with the login alone (§24.2), or Private, which asks for the two secrets (§24).
    */
-  private async unlockDialog(heading: string, text: string, action: string, submit: (secrets: AccountSecrets | undefined) => Promise<void>): Promise<void> {
+  private async unlockDialog(heading: string, text: string, action: string, submit: (secrets: AccountSecrets | undefined, name: string) => Promise<void>, naming?: { readonly initial: string }): Promise<void> {
     const conn = await this.connection();
     if (conn === null) return;
     let mode;
@@ -692,7 +708,7 @@ export default class NodraPlugin extends Plugin {
     } catch (e) {
       return void accountNotice("the account could not be verified", e);
     }
-    new SecretsModal(this.app, heading, text, action, mode === "PRIVATE", submit).open();
+    new SecretsModal(this.app, heading, text, action, mode === "PRIVATE", submit, naming).open();
   }
 
   /** Chosen once: saved, then sync starts on it (a later change would mix two vaults in one folder). */
@@ -743,14 +759,14 @@ export default class NodraPlugin extends Plugin {
     }
     const readable = `Readable by the ${active} active device${active === 1 ? "" : "s"} of your account.`;
     const text = link ? `${readable} This Obsidian vault syncs to it.` : `${readable} This Obsidian vault keeps syncing to the vault it chose; another Obsidian vault can choose the new one.`;
-    await this.unlockDialog("Create a new Nodra vault", text, link ? "Create and sync" : "Create", async (secrets) => {
+    await this.unlockDialog("Create a new Nodra vault", text, link ? "Create and sync" : "Create", async (secrets, name) => {
       if (link) {
         this.busy = "create";
         this.changed();
       }
       let vaultId: string;
       try {
-        vaultId = await createVaultFromPlugin({ ...conn, secrets });
+        vaultId = await createVaultFromPlugin({ ...conn, secrets }, name === "" ? undefined : name);
       } catch (e) {
         return void new Notice(`Nodra: the vault was not created: ${String(e)}`, 0);
       } finally {
@@ -762,7 +778,7 @@ export default class NodraPlugin extends Plugin {
       if (!link) return void new Notice(`Nodra: vault ${vaultId} created.`);
       new Notice("Nodra: new vault created. Starting sync.");
       await this.chooseVault(vaultId);
-    });
+    }, { initial: fitVaultName(this.app.vault.getName()) });
   }
 
   /** §35.7 "Modo Managed": offered on a Managed account only; a Private one is recovered with its Recovery Kit. */
@@ -1044,7 +1060,9 @@ class SecretsModal extends Modal {
     private readonly text: string,
     private readonly action: string,
     private readonly askSecrets: boolean,
-    private readonly submit: (secrets: AccountSecrets | undefined) => Promise<void>,
+    private readonly submit: (secrets: AccountSecrets | undefined, name: string) => Promise<void>,
+    /** A new vault's optional name, proposed from `initial`; blank creates it unnamed. */
+    private readonly naming?: { readonly initial: string },
   ) {
     super(app);
   }
@@ -1053,6 +1071,24 @@ class SecretsModal extends Modal {
     const { contentEl } = this;
     this.setTitle(this.heading);
     if (this.text !== "") contentEl.createEl("p", { text: this.text });
+    let name = this.naming?.initial ?? "";
+    let create: { setDisabled(disabled: boolean): unknown } | null = null;
+    let problem: HTMLElement | null = null;
+    const check = (): void => {
+      const bad = name.trim() === "" ? null : vaultNameProblem(name);
+      problem?.setText(bad ?? "");
+      create?.setDisabled(bad !== null);
+    };
+    if (this.naming !== undefined) {
+      new Setting(contentEl).setName("Vault name").setDesc("Optional. Only your devices can read it. You can rename it later on the web.").addText((t) => {
+        t.setValue(name);
+        t.onChange((v) => {
+          name = v;
+          check();
+        });
+      });
+      problem = contentEl.createEl("p", { cls: "nodra-name-problem" });
+    }
     let password = "";
     let secretKey = "";
     if (this.askSecrets) {
@@ -1065,12 +1101,15 @@ class SecretsModal extends Modal {
     } else {
       contentEl.createEl("p", { text: "This account is Managed: your login unlocks it, nothing else is needed." });
     }
-    new Setting(contentEl).addButton((b) =>
+    new Setting(contentEl).addButton((b) => {
+      create = b;
       b.setButtonText(this.action).setCta().onClick(() => {
+        if (name.trim() !== "" && vaultNameProblem(name) !== null) return;
         this.close();
-        void this.submit(this.askSecrets ? { password, secretKey } : undefined);
-      }),
-    );
+        void this.submit(this.askSecrets ? { password, secretKey } : undefined, name.trim() === "" ? "" : fitVaultName(name));
+      });
+    });
+    check();
   }
 
   override onClose(): void {

@@ -43,6 +43,11 @@
   font-size: var(--font-ui-small);
 }
 
+.nodra-name-problem {
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+}
+
 .nodra-panel-problem {
   color: var(--text-error);
   font-size: var(--font-ui-small);

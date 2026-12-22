@@ -81,6 +81,7 @@ export {
   deriveDedupKey,
   deriveEpochCommitment,
   deriveManifestKey,
+  deriveVaultNameKey,
   envelopeSetHash,
   epochDescriptorHash,
   epochRecipients,
@@ -108,8 +109,10 @@ export {
   contentFingerprint,
   openContentBlob,
   openManifestBlob,
+  openVaultName,
   sealContentBlob,
   sealManifestBlob,
+  sealVaultName,
 } from "./blob.js";
 export type { ManifestBinding } from "./blob.js";
 
@@ -357,6 +360,7 @@ export {
   rootDescriptorContext,
   rootTransitionContext,
   selfTestContext,
+  vaultNameAad,
 } from "./contexts.js";
 export type { EnvelopeSetEntry } from "./contexts.js";
 

@@ -1,5 +1,5 @@
 import { decodeJwt } from "jose";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SessionError, loginSession } from "../src/session.js";
 import { memoryAuthStorage, supabaseAuth, verifierRouter } from "../src/supabase-auth.js";
 import { fakeGoTrue } from "./support/gotrue.js";
@@ -89,6 +89,32 @@ describe("supabaseAuth", () => {
     expect(error).toMatchObject({ code });
     const text = `${(error as Error).message} ${(error as Error).stack ?? ""}`;
     for (const secret of [PASSWORD, "wrong password", "another long password", token]) expect(text).not.toContain(secret);
+  });
+
+  it("an expired token whose renewal cannot reach Supabase Auth is UNREACHABLE, not signed out: the session stays and renews once it answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { auth, gotrue, storage } = client();
+      gotrue.tokenSeconds = 60;
+      await auth.signUp(EMAIL, PASSWORD);
+      const first = await auth.accessToken();
+      vi.setSystemTime(Date.now() + 5 * 60_000); // the laptop slept: the access token expired
+      gotrue.tokenSeconds = 3600;
+      gotrue.down = true;
+      const offline = auth.accessToken().then(
+        () => null,
+        (e: unknown) => e,
+      );
+      await vi.advanceTimersByTimeAsync(60_000); // auth-js's own retries
+      expect(await offline).toMatchObject({ code: "UNREACHABLE" });
+      expect(storage.items.size).toBe(1);
+      gotrue.down = false;
+      await vi.advanceTimersByTimeAsync(60_000); // auth-js's cooldown after a failed renewal
+      const renewed = await auth.accessToken();
+      expect(claims(renewed).session_id).toBe(claims(first).session_id);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("an unreachable server is UNREACHABLE", async () => {
@@ -546,6 +572,25 @@ describe("supabaseAuth", () => {
       const web = gotrue.requests.length;
       expect(await auth.refresh()).toBe(true);
       expect(gotrue.requests.slice(web)).toEqual(["POST /auth/v1/token?grant_type=refresh_token"]);
+    });
+
+    it("a client's renewal whose /user does not answer still keeps the new tokens (the old refresh token is spent), with the user it held", async () => {
+      const { auth, gotrue, request, clientId } = await pending();
+      const id = await request();
+      await auth.oauthAuthorization(id);
+      const code = new URL(await auth.decideOAuthAuthorization(id, "approve")).searchParams.get("code")!;
+      const { storage } = await redeem(gotrue, clientId, code);
+      let userDown = true;
+      const flaky: typeof fetch = (input, init) => (userDown && String(input).endsWith("/auth/v1/user") ? Promise.reject(new TypeError("fetch failed")) : gotrue.fetch(input, init));
+      const plugin = supabaseAuth({ supabaseUrl: URL_, anonKey: "anon-key", storage, fetch: flaky, storageKey: "nodra-auth-x" });
+      const before = claims(await plugin.accessToken());
+      expect(await plugin.refresh()).toBe(true);
+      expect(claims(await plugin.accessToken()).session_id).toBe(before.session_id);
+      expect(await plugin.email()).toBe(EMAIL);
+      userDown = false;
+      // The stored refresh token is the new one: renewing again works, and again after that.
+      expect(await plugin.refresh()).toBe(true);
+      expect(await plugin.refresh()).toBe(true);
     });
 
     it("a refused renewal of a client's session (revoked on the server): refresh() is false, and it is never tried at /token", async () => {

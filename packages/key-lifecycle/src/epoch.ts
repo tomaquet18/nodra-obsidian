@@ -51,6 +51,7 @@ import {
   epochCommitmentInfo,
   epochDescriptorContext,
   manifestKeyInfo,
+  VAULT_NAME_KEY_INFO,
 } from "./contexts.js";
 import type { EnvelopeSetEntry } from "./contexts.js";
 import { KeyLifecycleError } from "./errors.js";
@@ -384,6 +385,11 @@ export async function deriveContentKey(epoch: EpochKey, blobId: Uint8Array): Pro
  */
 export async function deriveManifestKey(epoch: EpochKey, manifestBlobId: Uint8Array): Promise<AeadKey> {
   return deriveAeadKey(epoch.key, { salt: EMPTY_SALT, info: manifestKeyInfo(manifestBlobId) });
+}
+
+/** The key of the vault name blob: AES-GCM-256, one per epoch (the nonce is fresh per seal). */
+export async function deriveVaultNameKey(epoch: EpochKey): Promise<AeadKey> {
+  return deriveAeadKey(epoch.key, { salt: EMPTY_SALT, info: VAULT_NAME_KEY_INFO });
 }
 
 /**

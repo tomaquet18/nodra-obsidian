@@ -333,6 +333,76 @@ describe("no Nodra vault chosen for this Obsidian vault", () => {
     expect(m.startSync.mock.calls[0]![0]).toMatchObject({ settings: { vaultId: "v-new" } });
   });
 
+  const nameField = () => Modal.opened.at(-1)!.contentEl.querySelector("input")!;
+  const type = (text: string) => {
+    nameField().value = text;
+    nameField().dispatchEvent(new Event("input"));
+  };
+  async function openCreateDialog() {
+    m.trustedPlugin.mockResolvedValue({ replica: REPLICA, vault: { kind: "ASK", vaults: [] } });
+    m.pluginVaultLimit.mockResolvedValue(null);
+    m.pluginDevices.mockResolvedValue([{ status: "ACTIVE" }]);
+    m.createVaultFromPlugin.mockResolvedValue("v-new");
+    await load(auth(true));
+    await until(() => hasButton("Create and sync"), "the choice");
+    const modals = Modal.opened.length;
+    button("Create and sync").click();
+    await until(() => Modal.opened.length === modals + 1, "the create dialog");
+  }
+
+  it("the create dialog proposes the Obsidian vault's name, editable; what is typed reaches the create", async () => {
+    await openCreateDialog();
+    expect(nameField().value).toBe("Test vault");
+    type("  Work   notes ");
+    modalButton("Create and sync").click();
+    await until(() => m.createVaultFromPlugin.mock.calls.length === 1, "the create");
+    expect(m.createVaultFromPlugin.mock.calls[0]![1]).toBe("Work notes");
+  });
+
+  it("the proposed name is sent as it is when the user does not touch it", async () => {
+    await openCreateDialog();
+    modalButton("Create and sync").click();
+    await until(() => m.createVaultFromPlugin.mock.calls.length === 1, "the create");
+    expect(m.createVaultFromPlugin.mock.calls[0]![1]).toBe("Test vault");
+  });
+
+  it("a blank name creates the vault unnamed (undefined)", async () => {
+    await openCreateDialog();
+    type("   ");
+    expect(modalButton("Create and sync").disabled).toBe(false);
+    modalButton("Create and sync").click();
+    await until(() => m.createVaultFromPlugin.mock.calls.length === 1, "the create");
+    expect(m.createVaultFromPlugin.mock.calls[0]![1]).toBeUndefined();
+  });
+
+  it("a name that is too long shows why and disables the create until it is fixed", async () => {
+    await openCreateDialog();
+    type("x".repeat(65));
+    expect(modalButton("Create and sync").disabled).toBe(true);
+    expect(Modal.opened.at(-1)!.contentEl.textContent).toContain("A vault name can have at most 64 characters.");
+    modalButton("Create and sync").click();
+    expect(m.createVaultFromPlugin).not.toHaveBeenCalled();
+    type("ok");
+    expect(modalButton("Create and sync").disabled).toBe(false);
+    expect(Modal.opened.at(-1)!.contentEl.textContent).not.toContain("at most 64");
+  });
+
+  it("the Create a new vault command asks for a name too", async () => {
+    m.trustedPlugin.mockResolvedValue({ replica: REPLICA, vault: { kind: "SYNC", vaultId: "v1" } });
+    m.pluginVaultLimit.mockResolvedValue(null);
+    m.pluginDevices.mockResolvedValue([{ status: "ACTIVE" }]);
+    m.createVaultFromPlugin.mockResolvedValue("v-new");
+    controller();
+    await load(auth(true));
+    const modals = Modal.opened.length;
+    await (plugins.at(-1) as unknown as { createVault(link: boolean): Promise<void> }).createVault(false);
+    await until(() => Modal.opened.length === modals + 1, "the create dialog");
+    expect(nameField().value).toBe("Test vault");
+    modalButton("Create").click();
+    await until(() => m.createVaultFromPlugin.mock.calls.length === 1, "the create");
+    expect(m.createVaultFromPlugin.mock.calls[0]![1]).toBe("Test vault");
+  });
+
   it("a failed create keeps the choice on screen and chooses nothing", async () => {
     m.trustedPlugin.mockResolvedValue({ replica: REPLICA, vault: { kind: "ASK", vaults: [] } });
     m.pluginVaultLimit.mockResolvedValue(null);

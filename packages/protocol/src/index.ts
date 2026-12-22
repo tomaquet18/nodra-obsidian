@@ -2,6 +2,8 @@ import { z } from "zod";
 import { BROWSER_FAMILIES, OS_FAMILIES } from "./device.js";
 
 export * from "./device.js";
+export * from "./vault-name.js";
+import { VaultNameView } from "./vault-name.js";
 
 // The sync-path HTTP API of Phase 0 (§11, §12.3, §13.2, §18.4, §22): one schema per request and
 // response, shared by the Worker (workers/api) and the client adapter (sync-client). JSON bodies use
@@ -683,7 +685,11 @@ export const RootStateResponse = z.object({
   configVersion: Uint.nullable(),
   /** `deleteAt` (§35.11): when a DELETING_SCHEDULED vault's grace ends (Unix ms); null otherwise. */
   vaults: z.array(
-    z.object({ vaultId: Uuid, state: z.enum(["ACTIVE", "DELETING_SCHEDULED"]), currentWriteEpochId: Uuid.nullable(), deleteAt: Uint.nullable().default(null) }),
+    z.object({ vaultId: Uuid, state: z.enum(["ACTIVE", "DELETING_SCHEDULED"]), currentWriteEpochId: Uuid.nullable(),
+      deleteAt: Uint.nullable().default(null),
+      /** The sealed name (`vault-name.ts`); null when the vault has none. A malformed one reads as none. */
+      name: VaultNameView.nullable().default(null).catch(null),
+    }),
   ),
   /**
    * §3.6: the Escrow Key in force (RSA-OAEP-3072 SPKI DER) with its `key_id`, over TLS and never pinned.

@@ -37,10 +37,11 @@ import {
   unlockForRewrap,
 } from "@nodra/key-lifecycle";
 import type { AccountView, ClientPins, OperationUnlock, RecoveryKeyPairs, RewrapUnlock, UnlockedAccount } from "@nodra/key-lifecycle";
+import * as P from "@nodra/protocol";
 import { clientFamilyText } from "@nodra/protocol";
-import type * as P from "@nodra/protocol";
 import { capabilitySession } from "./capability.js";
 import { maturedRequestProblem } from "./recovery.js";
+import { putVaultName, sealVaultNameRequest } from "./vault-names.js";
 import { v7 as uuidv7 } from "uuid";
 import { type IdbDeps, type InstallationStore, installationStore } from "./installation.js";
 import { toHex, uuidToBytes } from "./manifest.js";
@@ -75,6 +76,7 @@ import {
   trustedIdentity,
   unlockAccount,
   uuidOf,
+  vaultNameSink,
 } from "./trust.js";
 
 const PENDING = SECURITY_BUNDLE;
@@ -371,10 +373,13 @@ export async function vaultLimitProblem(o: AccountContext): Promise<string | nul
  * RECOVERY and every ACTIVE recipient of the verified registry. The limit is checked here from
  * getRootState and again by the Worker (PLAN_LIMIT_EXCEEDED, definitive). Returns the new vault's id.
  */
-export async function createVaultFromClient(o: SecurityOperationOptions): Promise<string> {
+export async function createVaultFromClient(o: SecurityOperationOptions, name?: string): Promise<string> {
   const limit = await vaultLimitProblem(o);
   if (limit !== null) throw new TrustError("PLAN_LIMIT_EXCEEDED", limit);
-  return operate(o, "CREATE_VAULT", async (unlocked) => {
+  // ADR-027: a name the rules refuse fails here, before anything is created.
+  const named = name === undefined || P.normalizeVaultName(name) === "" ? null : name;
+  if (named !== null && P.vaultNameProblem(named) !== null) throw new TrustError("INVALID_VAULT_NAME", P.vaultNameProblem(named)!);
+  const created = await operate(o, "CREATE_VAULT", async (unlocked) => {
     const vaultId = uuidv7();
     const created = await createVault({
       view: unlocked.view,
@@ -383,8 +388,19 @@ export async function createVaultFromClient(o: SecurityOperationOptions): Promis
       epochId: uuidToBytes(uuidv7()),
       keys: { signingKey: unlocked.unlock.signingKey },
     });
-    return { serializedBundle: created.serializedBundle, pins: created.pins, result: vaultId };
+    return { serializedBundle: created.serializedBundle, pins: created.pins, result: { vaultId, epoch: created.epoch } };
   });
+  // ADR-027: the name goes right after the vault exists, under E1's key, which the creator already holds.
+  // If it does not land the vault stays unnamed ("Vault N") and can be renamed later; the vault is made.
+  if (named !== null) {
+    try {
+      const request = await sealVaultNameRequest(created.epoch.epochKey, uuidOf(created.epoch.descriptor.epoch_id), named);
+      await putVaultName(vaultNameSink(o), created.vaultId, request);
+    } catch {
+      // unnamed, not failed
+    }
+  }
+  return created.vaultId;
 }
 
 // --- §35.11 / §35.12 deletions -----------------------------------------------------------------------

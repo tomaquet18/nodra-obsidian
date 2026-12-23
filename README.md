@@ -4,7 +4,7 @@ Open your vault in any browser (a work PC, a Chromebook, a borrowed laptop or yo
 
 ![Your vault open in Nodra Web, in a desktop browser and on a phone](docs/nodra-listing-hero-mobile.png)
 
-> **Requires a Nodra account.** Nodra is a hosted service with a free plan and optional paid plans. The plugin sends your vault, encrypted, to Nodra's servers. Nodra is in **beta**: keep a backup of any vault you sync.
+> **Requires a Nodra account.** Nodra is a hosted service with a free plan and optional paid plans. The plugin sends your vault, encrypted, to Nodra's servers. Keep a backup of any vault you sync.
 
 ## Get started in 3 steps
 
